@@ -1,0 +1,23 @@
+/**
+ * @name Mood Ring
+ * @description One dial turns every color of Discord, from ember red to deep-sea blue. Pick the hue, how vivid it gets and the accent in the theme's settings.
+ * @version 1.0.0
+ * @author Ultracord
+ * @tags minimal, abstract
+ * @param hue number 265 0..360 Hue
+ * @param vivid number 30 0..70 Vividness
+ * @param accent number 325 0..360 Accent hue
+ * @param borders switch on Borders
+ * @param corners number 1.2 0..2.5 Corners
+ */
+:root {
+  --bg-tertiary: hsl(var(--param-hue) var(--param-vivid)% 6%);
+  --bg-secondary: hsl(var(--param-hue) var(--param-vivid)% 8.5%);
+  --bg-primary: hsl(var(--param-hue) var(--param-vivid)% 11%);
+  --bg-elevated: hsl(var(--param-hue) var(--param-vivid)% 15%);
+  --accent-color: hsl(var(--param-accent) 80% 66%);
+  --text-normal: hsl(var(--param-hue) 30% 93%);
+  --text-muted: hsl(var(--param-hue) 18% 70%);
+  --ui-border-color: hsl(var(--param-hue) var(--param-vivid)% 24% / var(--param-borders));
+  --radius-scale: var(--param-corners);
+}

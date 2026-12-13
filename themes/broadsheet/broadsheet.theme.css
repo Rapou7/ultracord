@@ -1,0 +1,23 @@
+/**
+ * @name Broadsheet
+ * @description Discord as the morning paper: cream newsprint, ink-black type set in Georgia and a red masthead accent. Paper, ink and accent are yours to change in the theme's settings.
+ * @version 1.0.0
+ * @author Ultracord
+ * @tags minimal, retro
+ * @mode light
+ * @param paper color #f3ede1 Paper
+ * @param ink color #1b1813 Ink
+ * @param accent color #b3261e Accent
+ */
+@font-face { font-family: "gg sans"; src: local("Georgia"); }
+:root {
+  --bg-tertiary: #e4dccb;
+  --bg-secondary: #ece5d6;
+  --bg-primary: var(--param-paper);
+  --bg-elevated: #fbf8f1;
+  --accent-color: var(--param-accent);
+  --text-normal: var(--param-ink);
+  --text-muted: #5b5446;
+  --ui-border-color: #cbbfa8;
+  --radius-scale: 0.25;
+}

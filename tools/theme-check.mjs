@@ -1243,9 +1243,11 @@ export function checkTheme(name, css, { settings: picked = {} } = {}) {
   const anyRules = Object.values(rules).some((list) => list.length);
   if (!Object.keys(values).length && !anyRules) errors.push('the theme sets no variable and styles no element');
   const helpers = referenced(scopes, rules);
+  // Settings, element rules and fonts need Sunbird 0.8.2, which reads var() everywhere.
+  const recent = params.length > 0 || anyRules || fonts.length > 0;
   for (const [key, names] of Object.entries(BASE)) {
     const name = names.find((n) => n in values);
-    if (name && /var\(/i.test(values[name])) {
+    if (!recent && name && /var\(/i.test(values[name])) {
       warnings.push(`--${name} uses var(), which Sunbird 0.3.1 and older skip: there ${key === name ? 'it' : `--${key}`} keeps Discord's color`);
     }
   }
