@@ -1,7 +1,7 @@
 /**
  * @name Mainframe
  * @description Discord on a phosphor terminal: Consolas everywhere, square edges, glowing rules between the panels, a prompt in the title bar and the channel's name in brackets. Pick the phosphor color in the theme's settings, green, amber or anything else.
- * @version 1.0.1
+ * @version 1.0.2
  * @author Ultracord
  * @tags retro, minimal
  * @param phosphor color #7dff9a Phosphor
@@ -38,10 +38,9 @@
   border: 1px solid var(--rule);
   border-radius: 0;
 }
-/* Discord sizes the names in the member list for its own font, and Consolas is wider: room for about
-   eleven letters keeps them whole, and lines the server tags up in a column. */
-#member-list DisplayName > div {
-  min-width: 104px;
+/* The account and profile popouts are as wide as gg sans needs: a little more keeps Consolas inside. */
+#profile-popout > * > * > * > div {
+  width: 384px;
 }
 #chat-item:hover {
   background: var(--param-phosphor)10;
@@ -56,7 +55,7 @@
   color: var(--param-phosphor);
 }
 /* Discord stacks what it adds to the channel's name above and under it, so the brackets are pinned
-   on each side, in room the margins make. */
+   on each side, in room the margins make, as tall as the name so a DM's header does not cut them. */
 #channel-header-title {
   margin-left: 4px;
   margin-right: 6px;
@@ -66,6 +65,7 @@
   position: absolute;
   left: -10px;
   top: 0;
+  line-height: 20px;
   color: var(--param-phosphor)b0;
 }
 #channel-header-title::after {
@@ -73,5 +73,6 @@
   position: absolute;
   right: -10px;
   top: 0;
+  line-height: 20px;
   color: var(--param-phosphor)b0;
 }
