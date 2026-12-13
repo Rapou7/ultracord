@@ -912,6 +912,29 @@ export function checkRules(rules, vars, resolve, color, errors, warnings, label 
   return count;
 }
 
+/**
+ * The element rules of one mode as Sunbird keeps them, in the file's order and with `var()` put in:
+ * `[{ selectors, declarations: [[name, value]] }]`, which the site's preview draws. What Sunbird
+ * would leave out is left out here too.
+ */
+export function keptRules(rules, vars, resolve, color) {
+  const out = [];
+  for (const { selector: list, body } of [...rules].sort((a, b) => a.place - b.place)) {
+    const selectors = splitTop(list, ',').filter((selector) => !readSelector(selector).error);
+    if (!selectors.length) continue;
+    const declarations = [];
+    for (const item of splitTop(body, ';')) {
+      const at = item.indexOf(':');
+      const name = item.slice(0, at).trim().toLowerCase();
+      if (at < 0 || name.startsWith('--')) continue;
+      const value = resolve(item.slice(at + 1).trim(), vars);
+      if (value !== null && typeof readDeclaration(name, value, color) !== 'string') declarations.push([name, value]);
+    }
+    if (declarations.length) out.push({ selectors, declarations });
+  }
+  return out;
+}
+
 /** One `@font-face`: the families it brings. A store theme is one file, so only `local()` works. */
 export function checkFontFace(body, errors, warnings) {
   const descriptors = {};
@@ -1037,6 +1060,8 @@ function parseScopes(body, errors, warnings, order) {
   const scopes = { root: {}, dark: {}, light: {} };
   const rules = { root: [], dark: [], light: [] };
   const fonts = [];
+  // Each rule's place in the file: Sunbird applies them in that order, whatever their block.
+  let place = 0;
   const read = (selector, inner, forced) => {
     const scope = SCOPES[selector];
     // Under `@media (prefers-color-scheme: light)`, `:root` is the light mode's.
@@ -1052,7 +1077,7 @@ function parseScopes(body, errors, warnings, order) {
     for (const item of items) {
       if (item.selector !== undefined) {
         if (item.selector.startsWith('@') || SCOPES[item.selector]) errors.push(`"${item.selector}" inside ${selector} is not read`);
-        else rules[into].push({ selector: item.selector, body: item.body });
+        else rules[into].push({ selector: item.selector, body: item.body, place: place++ });
         continue;
       }
       const match = /^\s*--([^:\s]+)\s*:\s*(.+?)\s*$/s.exec(item.declaration);
@@ -1083,7 +1108,7 @@ function parseScopes(body, errors, warnings, order) {
         if (n.selector === undefined) errors.push(`unexpected "${n.declaration.slice(0, 40)}" in ${selector}`);
         else if (SCOPES[n.selector]) read(n.selector, n.body, mode);
         else if (n.selector.startsWith('@')) errors.push(`"${n.selector}" inside ${selector} is not read`);
-        else rules[mode].push({ selector: n.selector, body: n.body });
+        else rules[mode].push({ selector: n.selector, body: n.body, place: place++ });
       }
     } else if (/^@font-face$/i.test(selector)) {
       const face = checkFontFace(inner, errors, warnings);
@@ -1093,7 +1118,7 @@ function parseScopes(body, errors, warnings, order) {
     } else if (SCOPES[selector]) {
       read(selector, inner, null);
     } else {
-      rules.root.push({ selector, body: inner });
+      rules.root.push({ selector, body: inner, place: place++ });
     }
   }
   return { scopes, rules, fonts };
@@ -1278,6 +1303,9 @@ export function checkTheme(name, css, { settings: picked = {} } = {}) {
     const own = checkRules(rules[shownMode], vars, resolve, parseColor, errors, warnings, adapts ? `${shownMode} mode: ` : '');
     elements = Math.max(elements, both + own);
   }
+  // What the preview draws in each mode.
+  const drawnRules = (shownMode) => keptRules([...rules.root, ...rules[shownMode]],
+    { ...settings, ...scopes.root, ...scopes[shownMode] }, resolve, parseColor);
   for (const other of ['dark', 'light'].filter((m) => !shown.includes(m))) {
     if (rules[other].length) warnings.push(`the theme never shows in ${other} mode, so its ${other} element rules never apply`);
   }
@@ -1311,6 +1339,9 @@ export function checkTheme(name, css, { settings: picked = {} } = {}) {
     cssParams: params.filter((param) => cssReads.has(param.name)).map((param) => param.name),
     // How many element rules it has, and the fonts it swaps in.
     elements,
+    // The element rules themselves, for the preview: in its main look, and in its light one.
+    elementRules: elements ? drawnRules(primary) : [],
+    ...(light && elements ? { lightElementRules: drawnRules('light') } : {}),
     fonts,
     // The theme's own tags, then the ones the store adds.
     tags,

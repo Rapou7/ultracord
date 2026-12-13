@@ -131,13 +131,20 @@ for (const name of names) {
     ...(theme.mode ? { mode: theme.mode } : {}),
     colors: theme.colors,
     ...(Object.keys(theme.tokens).length ? { tokens: theme.tokens } : {}),
-    ...(theme.lightColors ? { light: { colors: theme.lightColors, tokens: theme.lightTokens } } : {}),
+    ...(theme.lightColors ? {
+      light: {
+        colors: theme.lightColors,
+        tokens: theme.lightTokens,
+        ...(theme.lightElementRules?.length ? { elementRules: theme.lightElementRules } : {}),
+      },
+    } : {}),
     ...(typeof theme.radiusScale === 'number' ? { radiusScale: theme.radiusScale } : {}),
     // Its settings (shown in Sunbird's Themes tab), its element rules and the fonts it swaps in. The
-    // site reads the file itself for the rules, through the same checks.
+    // rules come with the defaults put in, which the site's preview draws; the theme page runs
+    // the file through the same checks again for other settings.
     ...(theme.params.length ? { params: theme.params } : {}),
     ...(theme.cssParams.length ? { cssParams: theme.cssParams } : {}),
-    ...(theme.elements ? { elements: theme.elements } : {}),
+    ...(theme.elements ? { elements: theme.elements, elementRules: theme.elementRules } : {}),
     ...(theme.fonts.length ? { fonts: theme.fonts } : {}),
     // The background shader's WGSL, which the site runs for the preview, and what it reads.
     ...(theme.shader ? { shader: shaderEntry(theme.shader, await still(name), images) } : {}),
