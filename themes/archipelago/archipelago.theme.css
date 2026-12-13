@@ -1,7 +1,7 @@
 /**
  * @name Archipelago
  * @description Discord's panels pulled apart into floating islands with soft corners and a hairline edge, over a deep sea. The corners and the accent are in the theme's settings.
- * @version 1.0.0
+ * @version 1.0.1
  * @author Ultracord
  * @tags minimal
  * @param round number 14 0..24 Corners
@@ -32,6 +32,12 @@
 }
 #app-body > div > div {
   background-tint: #00000000;
+}
+/* Streamer mode's notice, over the panels, is an island too: soft corners and the same strip of sea under it, of which Discord leaves a pixel. */
+#streamer-mode-notice {
+  margin-bottom: 7px;
+  border-radius: var(--param-round)px;
+  overflow: hidden;
 }
 /* The sidebar's island is its header and its channel list. The list ends where Discord keeps room for the user panel, however tall the panel gets. */
 #sidebar-nav {
