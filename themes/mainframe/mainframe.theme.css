@@ -1,0 +1,72 @@
+/**
+ * @name Mainframe
+ * @description Discord on a phosphor terminal: Consolas everywhere, square edges, glowing rules between the panels, a prompt in the title bar and the channel's name in brackets. Pick the phosphor color in the theme's settings, green, amber or anything else.
+ * @version 1.0.0
+ * @author Ultracord
+ * @tags retro, minimal
+ * @param phosphor color #7dff9a Phosphor
+ */
+@font-face { font-family: "gg sans"; src: local("Consolas"); }
+:root {
+  --bg-tertiary: #030603;
+  --bg-secondary: #050905;
+  --bg-primary: #070c07;
+  --bg-elevated: #0c140c;
+  --accent-color: var(--param-phosphor);
+  --text-normal: var(--param-phosphor);
+  --text-muted: var(--param-phosphor)b0;
+  --ui-border-color: var(--param-phosphor)30;
+  --radius-scale: 0;
+  --rule: var(--param-phosphor)55;
+  /* Discord's own frame line, around the panels: the same glowing rule. */
+  --app-frame-border: var(--rule);
+}
+#sidebar-nav {
+  border-right-width: 1px;
+  border-color: var(--rule);
+}
+#member-list {
+  border-left-width: 1px;
+  border-color: var(--rule);
+}
+#channel-header {
+  border-bottom-width: 1px;
+  border-color: var(--rule);
+}
+/* The message box keeps Discord's own outline: #composer-backing is the whole strip under it. */
+#user-panels {
+  border: 1px solid var(--rule);
+  border-radius: 0;
+}
+#chat-item:hover {
+  background: var(--param-phosphor)10;
+}
+/* A prompt after the back and forward arrows, which Discord lays over the start of the title bar. */
+#title-bar::before {
+  content: ">_";
+  padding-left: 70px;
+  padding-top: 3px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--param-phosphor);
+}
+/* Discord stacks what it adds to the channel's name above and under it, so the brackets are pinned
+   on each side, in room the margins make. */
+#channel-header-title {
+  margin-left: 4px;
+  margin-right: 6px;
+}
+#channel-header-title::before {
+  content: "[";
+  position: absolute;
+  left: -10px;
+  top: 0;
+  color: var(--param-phosphor)b0;
+}
+#channel-header-title::after {
+  content: "]";
+  position: absolute;
+  right: -10px;
+  top: 0;
+  color: var(--param-phosphor)b0;
+}
