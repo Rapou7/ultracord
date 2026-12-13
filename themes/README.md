@@ -160,6 +160,27 @@ or pictures. Element rules can sit inside `.theme-dark` and `.theme-light` for o
 [Sunbird's reference](https://github.com/sunbird-tools/sunbird/blob/main/docs/element-rules.md)
 has the full tables, and the check refuses what Sunbird would leave out.
 
+Discord does not list its IDs. These were checked on Discord's desktop client in December 2026:
+
+| ID | What it is |
+|---|---|
+| `#title-bar` | the bar at the top of the window, `#app-title` its title |
+| `#app-body` | everything under the title bar |
+| `#rail-nav` | the server list column, `#rail-list` the servers in it |
+| `#sidebar-nav` | the column of channels or conversations, down to the bottom |
+| `#guild-header-row` | the row with the server's name, `#guild-header` the name itself |
+| `#channels` | the channel list under it |
+| `#dm-header` | the search button over the conversations, and the "Direct Messages" heading |
+| `#dm-list-box` | Friends, Message Requests, Nitro and the rest over the conversations |
+| `#dm-list` | each row of that list and of the conversations |
+| `#user-panels` | the panel at the bottom left with your name and voice controls |
+| `#channel-header` | the bar over the chat and the members, `#channel-header-title` the channel's name |
+| `#chat-pane` | the messages and the message box |
+| `#chat-messages-section` | the messages |
+| `#chat-item` | each message, or each group of messages |
+| `#composer-backing` | the message box, `#composer-field` the text in it |
+| `#member-list` | the member list |
+
 ### Fonts
 
 `@font-face` swaps one of Discord's fonts for a family people have installed:
