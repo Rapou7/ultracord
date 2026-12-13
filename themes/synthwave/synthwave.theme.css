@@ -3,7 +3,7 @@
  * @description A neon grid towards a striped sunset that reacts to Discord: the sun flares when you are mentioned, the grid pulses on new messages and turns cyan in a call, and the whole scene moves with the voices you hear.
  * @author Ultracord
  * @tags retro
- * @version 1.0.0
+ * @version 1.0.1
  * @mode dark
  * @param speed number 1 0.25..3 Speed
  * @param grid color #ff33bf Grid color

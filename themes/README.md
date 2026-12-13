@@ -146,14 +146,14 @@ Settings go in the header, up to 16, and the shader reads them as `sunbird.param
 ```
 
 A number and a switch are an `f32` (a switch is 1 or 0), a color a `vec3f` and a select the `u32`
-index of the picked option. The site shows them under the preview. Until Shader Background has
-settings, the file people download has the defaults written in.
+index of the picked option. Sunbird 0.8.2 and newer show them in the Themes tab, behind the gear on
+the theme's card, and the site shows them under the preview.
 
 `@image file.jpg` gives the shader a picture next to the theme, read with `sunbird_image(uv)` and
 `sunbird_cover(pos.xy)`. More pictures get a name, like `@image mask mask.png`, read with
 `sunbird_image_mask` and `sunbird_cover_mask`. Each one stays under 1 MB and all of them under
-2 MB. Named pictures, `sunbird.typed` and `sunbird.began_typing` (your own typing) need the next
-Shader Background update, and the site says so on the theme's page.
+2 MB. Named pictures, `sunbird.typed` and `sunbird.began_typing` (your own typing) need Shader
+Background 0.2.0 or newer.
 
 Most phones cannot run a shader in the browser. Put a still of yours next to the theme as
 `<name>.webp`, 960 by 600 pixels and under 300 KB, and the site shows it there instead.

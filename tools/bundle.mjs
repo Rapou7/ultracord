@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { bakeParams, withoutTags } from './theme-check.mjs';
+import { withoutTags } from './theme-check.mjs';
 import { inspectTheme, listThemes, readFeatured, root } from './themes.mjs';
 
 const ASSETS = 'https://assets.ultracord.dev/';
@@ -15,14 +15,6 @@ const dist = join(root, 'dist');
 // Sunbird's catalog has the Shader Background plugin, which draws them. Set to false, a theme with
 // a shader would be listed as coming soon: the site shows its preview, without a download.
 const SHADERS_RELEASED = true;
-// Released Shader Background has no theme settings, named pictures or `sunbird.typed` yet:
-// sunbird-tools/plugins#2 adds them. Until a release has them, a theme's settings are written into
-// its file as their defaults, its pictures are packed into one when compat/ has them (compat.mjs),
-// and one that still needs the rest says so (`needsUpdate`). Set to true once released, then
-// compat/ and compat.mjs can go.
-const SETTINGS_RELEASED = false;
-const { releasedTheme } = SETTINGS_RELEASED ? {} : await import('./compat.mjs');
-const NEWER_SIGNALS = ['typed', 'began_typing'];
 const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg' };
 
 await rm(dist, { recursive: true, force: true });
@@ -65,7 +57,7 @@ async function still(name) {
 }
 
 /** What the catalog says of a theme's background shader. */
-function shaderEntry({ code, entry, state, backdrop, resolution, reads, params }, picture, images, baked) {
+function shaderEntry({ code, entry, state, backdrop, resolution, reads, params }, picture, images) {
   return {
     code,
     entry,
@@ -74,8 +66,6 @@ function shaderEntry({ code, entry, state, backdrop, resolution, reads, params }
     ...(resolution ? { resolution } : {}),
     reads,
     ...(params ? { params } : {}),
-    // The file has the settings' defaults written in, so they cannot be changed in Discord yet.
-    ...(baked ? { settingsBaked: true } : {}),
     ...(images.length ? { images } : {}),
     ...(picture ? { still: picture } : {}),
   };
@@ -117,16 +107,7 @@ for (const name of names) {
     process.exit(1);
   }
   // The tags go in the catalog, not in the file people download.
-  const { css: withPictures, images } = await pictures(name, { ...theme, css: withoutTags(theme.css) });
-  const newer = Boolean(theme.shader) && !SETTINGS_RELEASED &&
-    (images.some((image) => image.name) || theme.shader.reads.some((signal) => NEWER_SIGNALS.includes(signal)));
-  // Its pictures packed into one and the edits compat/ gives, for released Shader Background.
-  const released = newer ? await releasedTheme(name, withoutTags(theme.css), theme.shader.images) : null;
-  const needsUpdate = newer && !released;
-  // Without settings in released Shader Background, a theme that runs there gets its defaults.
-  const baked = Boolean(theme.shader?.params) && !SETTINGS_RELEASED && !needsUpdate;
-  const runs = released ?? withPictures;
-  const file = baked ? bakeParams(runs, theme.shader.params) : runs;
+  const { css: file, images } = await pictures(name, { ...theme, css: withoutTags(theme.css) });
   const bytes = Buffer.from(file, 'utf8');
   await writeFile(join(themesOut, theme.file), bytes);
   const { name: title, description, version, author, source, license } = theme.fields;
@@ -141,7 +122,6 @@ for (const name of names) {
     ...(source ? { source, license } : {}),
     url: `${ASSETS}themes/${theme.file}`,
     ...(soon ? { comingSoon: true } : { download: `${RELEASE}${name}-${version}.theme.css` }),
-    ...(needsUpdate ? { needsUpdate: true } : {}),
     // The theme's own tags (theme-check.mjs's TAGS), then the ones its shader gives it (AUTO_TAGS).
     tags: [...theme.tags, ...theme.autoTags],
     // Its place in the site's Featured order, 1 first, when featured.json pins it.
@@ -154,7 +134,7 @@ for (const name of names) {
     ...(theme.lightColors ? { light: { colors: theme.lightColors, tokens: theme.lightTokens } } : {}),
     ...(typeof theme.radiusScale === 'number' ? { radiusScale: theme.radiusScale } : {}),
     // The background shader's WGSL, which the site runs for the preview, and what it reads.
-    ...(theme.shader ? { shader: shaderEntry(theme.shader, await still(name), images, baked) } : {}),
+    ...(theme.shader ? { shader: shaderEntry(theme.shader, await still(name), images) } : {}),
     size: bytes.length,
     sha256: createHash('sha256').update(bytes).digest('hex'),
   });

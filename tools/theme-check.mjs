@@ -226,31 +226,6 @@ export function paramLayout(params) {
   return out;
 }
 
-/** WGSL for a setting's value, as the shader would read it. */
-export function paramLiteral(param, value = param.default) {
-  if (param.kind === 'color') {
-    const hex = /^#([0-9a-f]{6})$/i.exec(String(value))?.[1] ?? param.default.slice(1);
-    const [r, g, b] = [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255);
-    return `vec3f(${[r, g, b].map((v) => Number(v.toFixed(6))).join(', ')})`;
-  }
-  if (param.kind === 'select') return `${Math.max(0, param.options.indexOf(value))}u`;
-  if (param.kind === 'switch') return `f32(${value ? 1 : 0})`;
-  const number = Number.isFinite(Number(value)) ? Number(value) : param.default;
-  return `f32(${number})`;
-}
-
-/**
- * The theme with its settings written into the shader as their defaults and its `@param` tags
- * taken out, for builds of Shader Background that do not read settings yet.
- */
-export function bakeParams(css, params) {
-  const byName = new Map(params.map((param) => [param.name, param]));
-  return css
-    .replace(/^[ \t]*\*?[ \t]*@param[ \t].*(?:\r?\n|$)/gm, '')
-    .replace(/\bsunbird\s*\.\s*param\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)/g, (whole, name) =>
-      byName.has(name) ? `(${paramLiteral(byName.get(name))})` : whole);
-}
-
 /** Every `@key value` line of the header comment, for tags a theme can give more than once. */
 export function headerTags(css, key) {
   const comment = /\/\*([\s\S]*?)\*\//.exec(css)?.[1] ?? '';
