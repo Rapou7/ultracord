@@ -1,0 +1,481 @@
+/**
+ * @name Moonphase
+ * @description A physically lit 3D procedural Moon in real-time astronomical phase over an interactive Milky Way star cluster and translucent dark-slate surfaces.
+ * @author Ultracord
+ * @tags space
+ * @version 1.0.0
+ * @mode dark
+ * @param phase select live|new|waxing-crescent|first-quarter|waxing-gibbous|full|waning-gibbous|last-quarter|waning-crescent Lunar phase
+ * @param size number 1 0.5..1.8 Moon size
+ * @param craters number 1 0..2 Crater depth
+ * @param glow number 1 0..2.5 Corona glow
+ * @param earthshine number 1 0..2 Earthshine
+ * @param stars number 1 0..3 Starfield density
+ * @param twinkle number 1 0..3 Twinkle speed
+ * @param milky_way switch on Milky Way cluster
+ * @param galaxy_glow number 1 0..2.5 Milky Way brightness
+ * @param galaxy_tilt number -0.45 -1.2..1.2 Milky Way angle
+ * @param nebula_tint color #f5daab Milky Way color
+ * @param star_interact switch on Interactive starlight
+ * @param parallax switch on Parallax with mouse
+ */
+
+:root {
+   --app-frame-background: rgb(0 0 0 / 0%);
+   --bg-tertiary: rgb(5 8 16 / 24%);
+   --bg-secondary: rgb(7 10 20 / 20%);
+   --bg-primary: rgb(8 12 22 / 22%);
+   --bg-elevated: rgb(14 19 34 / 94%);
+   --modal-background: rgb(10 14 26 / 96%);
+   --chat-input-container-background: rgb(12 17 30 / 60%);
+   --channeltextarea-background: rgb(12 17 30 / 60%);
+   --background-mod-subtle: rgb(155 184 255 / 9%);
+   --background-mod-normal: rgb(155 184 255 / 14%);
+   --accent-color: #9bb8ff;
+   --text-normal: #f0f4fc;
+   --text-muted: #9ca9c6;
+   --ui-border-color: rgb(155 184 255 / 15%);
+}
+
+@shader background {
+   const PI: f32 = 3.14159265;
+   const TAU: f32 = 6.28318530;
+   const SYNODIC_MONTH: f32 = 29.53058867;
+   // 2000-01-06 18:14:00 UTC (epoch 947182440) in days since 1970-01-01.
+   const EPOCH_DAYS: f32 = 10962.75972222;
+
+   fn hash21(p: vec2f) -> f32 {
+      var q = fract(p * vec2f(123.34, 456.21));
+      q += dot(q, q + 45.32);
+      return fract(q.x * q.y);
+   }
+
+   fn hash31(p: vec3f) -> f32 {
+      var q = fract(p * vec3f(0.1031, 0.1030, 0.0973));
+      q += dot(q, q.yxz + 33.33);
+      return fract((q.x + q.y) * q.z);
+   }
+
+   fn hash33(p: vec3f) -> vec3f {
+      var q = fract(p * vec3f(0.1031, 0.1030, 0.0973));
+      q += dot(q, q.yxz + 33.33);
+      return fract((q.xxy + q.yxx) * q.zyx);
+   }
+
+   fn noise2(p: vec2f) -> f32 {
+      let i = floor(p);
+      let f = fract(p);
+      let u = f * f * (3.0 - 2.0 * f);
+      return mix(
+         mix(hash21(i), hash21(i + vec2f(1.0, 0.0)), u.x),
+         mix(hash21(i + vec2f(0.0, 1.0)), hash21(i + vec2f(1.0, 1.0)), u.x),
+         u.y,
+      );
+   }
+
+   // Fast 3-octave 2D FBM used by the Milky Way dust lanes.
+   fn fbm2(start: vec2f) -> f32 {
+      var p = start;
+      var sum = 0.0;
+      var amp = 0.5;
+      for (var i = 0; i < 3; i++) {
+         sum += amp * noise2(p);
+         p = mat2x2f(1.6, 1.2, -1.2, 1.6) * p + vec2f(3.1, 7.4);
+         amp *= 0.5;
+      }
+      return sum;
+   }
+
+   fn noise3(p: vec3f) -> f32 {
+      let i = floor(p);
+      let f = fract(p);
+      let u = f * f * (3.0 - 2.0 * f);
+
+      let n000 = hash31(i + vec3f(0.0, 0.0, 0.0));
+      let n100 = hash31(i + vec3f(1.0, 0.0, 0.0));
+      let n010 = hash31(i + vec3f(0.0, 1.0, 0.0));
+      let n110 = hash31(i + vec3f(1.0, 1.0, 0.0));
+      let n001 = hash31(i + vec3f(0.0, 0.0, 1.0));
+      let n101 = hash31(i + vec3f(1.0, 0.0, 1.0));
+      let n011 = hash31(i + vec3f(0.0, 1.0, 1.0));
+      let n111 = hash31(i + vec3f(1.0, 1.0, 1.0));
+
+      let nx00 = mix(n000, n100, u.x);
+      let nx10 = mix(n010, n110, u.x);
+      let nx01 = mix(n001, n101, u.x);
+      let nx11 = mix(n011, n111, u.x);
+
+      return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+   }
+
+   fn fbm3(start: vec3f) -> f32 {
+      var p = start;
+      var sum = 0.0;
+      var amp = 0.5;
+      for (var i = 0; i < 5; i++) {
+         sum += amp * noise3(p);
+         p = p * 2.04 + vec3f(1.7, 9.2, 4.3);
+         amp *= 0.5;
+      }
+      return sum;
+   }
+
+   // Procedural 3D crater field: returns (height_delta, ejecta_brightness).
+   fn crater_layer(p: vec3f, scale: f32, seed: f32, threshold: f32) -> vec2f {
+      let q = p * scale;
+      let cell = floor(q);
+      let f = fract(q);
+      var h = 0.0;
+      var ejecta = 0.0;
+
+      for (var dz = -1; dz <= 1; dz++) {
+         for (var dy = -1; dy <= 1; dy++) {
+            for (var dx = -1; dx <= 1; dx++) {
+               let offset = vec3f(f32(dx), f32(dy), f32(dz));
+               let cid = cell + offset;
+               let rnd = hash33(cid + seed);
+               if (rnd.x > threshold) {
+                  let center = offset + 0.18 + 0.64 * rnd;
+                  let d = length(center - f);
+                  let r = 0.14 + 0.30 * pow(fract(rnd.y * 13.7), 1.4);
+                  let x = d / r;
+                  if (x < 1.85) {
+                     let bowl = -1.0 + pow(x, 2.2);
+                     let rim = exp(-pow((x - 1.0) / 0.14, 2.0)) * 0.32;
+                     let mask = 1.0 - smoothstep(1.0, 1.8, x);
+                     h += (select(0.0, bowl * 0.42, x < 1.0) + rim) * mask;
+                     ejecta += exp(-pow((x - 1.0) / 0.48, 2.0)) * 0.28 * rnd.z;
+                  }
+               }
+            }
+         }
+      }
+      return vec2f(h, ejecta);
+   }
+
+   // Combined lunar heightfield at 3D unit normal `n`.
+   fn lunar_height(n: vec3f, crater_scale: f32) -> vec3f {
+      let warp = vec3f(
+         fbm3(n * 1.5 + vec3f(2.1, 5.4, 1.2)),
+         fbm3(n * 1.5 + vec3f(8.3, 1.7, 6.9)),
+         fbm3(n * 1.5 + vec3f(4.5, 7.1, 3.8))
+      );
+      let maria_raw = fbm3(n * 1.85 + warp * 0.72 + vec3f(1.4, -0.8, 0.6));
+      let maria = smoothstep(0.45, 0.65, maria_raw);
+      let detail = fbm3(n * 10.5 + vec3f(12.0, 3.0, 7.0));
+
+      let highland_mask = 1.0 - 0.68 * maria;
+      let c1 = crater_layer(n, 3.6, 11.3, 0.56);
+      let c2 = crater_layer(n, 8.8, 37.9, 0.52);
+      let c3 = crater_layer(n, 20.0, 71.1, 0.48);
+
+      let craters = (c1.x * 0.068 + c2.x * 0.030 + c3.x * 0.012) * highland_mask * crater_scale;
+      let height = maria * 0.04 + detail * 0.036 * highland_mask + craters;
+      let ejecta = clamp((c1.y * 0.65 + c2.y * 0.35) * (0.4 + 0.6 * highland_mask) * min(crater_scale, 1.35), 0.0, 1.0);
+      return vec3f(height, maria, ejecta);
+   }
+
+   // Days from 1970-01-01 to civil date (month 1..12).
+   fn days_from_civil(year: i32, month: i32, day: i32) -> i32 {
+      let y = year - select(0, 1, month <= 2);
+      let era = select(y, y - 399, y < 0) / 400;
+      let yoe = y - era * 400;
+      let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+      let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+      return era * 146097 + doe - 719468;
+   }
+
+   // Sparse twinkling starfield layer.
+   fn star_layer(p: vec2f, cells: f32, density: f32, t: f32, sharp: f32) -> vec3f {
+      let q = p * cells;
+      let cell = floor(q);
+      let h = hash21(cell);
+      let h2 = hash21(cell + 19.31);
+      let h3 = hash21(cell + 73.17);
+      let at = vec2f(h2, h3) * 0.72 + 0.14;
+      let d = length(fract(q) - at) * sharp;
+      let twinkle = 0.65 + 0.35 * sin(t * (0.8 + 2.4 * h) + h * TAU);
+      let temp = mix(vec3f(0.76, 0.85, 1.0), vec3f(1.0, 0.93, 0.84), h2);
+      let core = exp(-d * d) + 0.22 * exp(-d * 1.4);
+      let intensity = step(1.0 - density, h) * core * twinkle * (0.45 + 0.75 * h3);
+      return temp * intensity;
+   }
+
+   fn current_phase() -> f32 {
+      let year = i32(sunbird.date.x);
+      let today = days_from_civil(year, i32(sunbird.date.y) + 1, i32(sunbird.date.z));
+      let days_now = f32(today) + sunbird.date.w / 86400.0;
+      var phase = fract((days_now - EPOCH_DAYS) / SYNODIC_MONTH);
+      let picked = sunbird.param.phase;
+      if (picked > 0u) {
+         phase = f32(picked - 1u) * 0.125;
+      }
+      return phase;
+   }
+
+   // Bakes the 3D procedural moon into the persistent offscreen buffer once,
+   // recomputing only on the first frame or when resolution/size/phase/earthshine/craters changes.
+   @fragment
+   fn state(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+      let res = max(sunbird.resolution, vec2f(1.0));
+      let phase = current_phase();
+      let stamp0 = vec4f(round(res.x * 0.25), round(res.y * 0.25), floor(phase * 1024.0), round(sunbird.param.size * 100.0));
+      let stamp1 = vec4f(round(sunbird.param.earthshine * 100.0), round(sunbird.param.craters * 100.0), 0.0, 1.0);
+
+      if (pos.y < 1.0 && pos.x < 1.0) {
+         return stamp0;
+      }
+      if (pos.y < 1.0 && pos.x < 2.0) {
+         return stamp1;
+      }
+      if (pos.y < 1.0 && pos.x < 3.0) {
+         let memo2 = sunbird_texel(vec2i(2, 0));
+         let dt = select(0.0, min(fract(fract(sunbird.time) - memo2.y + 1.0), 0.05), sunbird.frame >= 1.0);
+         let eased = mix(memo2.x, sunbird.mouse_down, 1.0 - exp(-dt * select(4.5, 8.0, sunbird.mouse_down > memo2.x)));
+         let trail = select(mix(memo2.zw, sunbird.mouse, 1.0 - exp(-dt * 5.2)), sunbird.mouse, sunbird.frame < 1.0 || length(sunbird.mouse - memo2.zw) > 300.0);
+         return vec4f(eased, fract(sunbird.time), trail.x, trail.y);
+      }
+
+      let memo0 = sunbird_texel(vec2i(0, 0));
+      let memo1 = sunbird_texel(vec2i(1, 0));
+      let dirty = sunbird.frame < 1.0
+         || any(abs(memo0 - stamp0) > vec4f(0.5))
+         || any(abs(memo1 - stamp1) > vec4f(0.5));
+      if (!dirty) {
+         return sunbird_texel(vec2i(pos.xy));
+      }
+
+      let uv = (pos.xy - 0.5 * res) / res.y;
+      let radius = 0.265 * sunbird.param.size;
+      let moon_center = vec2f(0.05, -0.03);
+      let m = (uv - moon_center) / radius;
+      let r2 = dot(m, m);
+      let r = sqrt(r2);
+      let aa = 1.5 / (res.y * radius);
+      let moon_alpha = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, r);
+
+      if (moon_alpha <= 0.001) {
+         return vec4f(0.0);
+      }
+
+      let phase_angle = phase * TAU;
+      let sun_dir = normalize(vec3f(
+         sin(phase_angle),
+         0.12 * cos(phase_angle * 0.5 + 0.4),
+         -cos(phase_angle)
+      ));
+      let lit_fraction = 0.5 - 0.5 * cos(phase_angle);
+
+      let z = sqrt(max(1.0 - r2, 0.0));
+      let n_base = normalize(vec3f(m.x, -m.y, z));
+
+      let up_ref = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n_base.y) > 0.9);
+      let t_u = normalize(cross(up_ref, n_base));
+      let t_v = normalize(cross(n_base, t_u));
+
+      let crater_scale = sunbird.param.craters;
+      let h0 = lunar_height(n_base, crater_scale);
+      let eps = 0.0055;
+      let hu = lunar_height(normalize(n_base + t_u * eps), crater_scale).x;
+      let hv = lunar_height(normalize(n_base + t_v * eps), crater_scale).x;
+
+      let bump_strength = 1.45 * clamp(crater_scale, 0.15, 2.0);
+      let n_surf = normalize(n_base - t_u * ((hu - h0.x) / eps) * bump_strength - t_v * ((hv - h0.x) / eps) * bump_strength);
+
+      let maria = h0.y;
+      let ejecta = h0.z;
+      let micro = noise3(n_base * 22.0);
+      let highland_col = vec3f(0.87, 0.89, 0.94);
+      let maria_col = vec3f(0.32, 0.35, 0.42);
+      var albedo = mix(highland_col, maria_col, maria * 0.88);
+      albedo = mix(albedo, vec3f(0.96, 0.98, 1.0), ejecta * 0.50);
+      albedo *= 0.90 + 0.20 * micro;
+
+      let ndotl_base = dot(n_base, sun_dir);
+      let ndotl_surf = max(dot(n_surf, sun_dir), 0.0);
+      let ndotv = max(n_surf.z, 0.08);
+      let macro_shadow = smoothstep(-0.045, 0.06, ndotl_base);
+
+      let lommel_seeliger = ndotl_surf / max(ndotl_surf + ndotv * 0.62, 0.001);
+      let lambert = ndotl_surf;
+      let direct = mix(lambert, lommel_seeliger * 1.18, 0.65) * macro_shadow;
+
+      let sun_light = vec3f(1.05, 1.02, 0.97) * direct * 1.32;
+      let dark_rim = pow(1.0 - z, 3.0) * 0.035;
+      let earthshine_col = (vec3f(0.085, 0.115, 0.185) + vec3f(dark_rim))
+         * sunbird.param.earthshine
+         * (0.65 + 0.35 * (1.0 - lit_fraction));
+      let limb_shade = 0.84 + 0.16 * pow(z, 0.45);
+
+      var moon_col = albedo * (sun_light + earthshine_col) * limb_shade;
+      moon_col = moon_col / (vec3f(1.0) + moon_col * 0.32);
+      return vec4f(moon_col, moon_alpha);
+   }
+
+   // Sweeping Milky Way star cluster + dark dust rift with interactive mouse wake & ripple.
+   fn milky_way_cluster(
+      uv: vec2f,
+      mouse_uv: vec2f,
+      look: vec2f,
+      t: f32,
+      tw_t: f32,
+      click_eased: f32,
+   ) -> vec3f {
+      let tilt = sunbird.param.galaxy_tilt;
+      let ca = cos(tilt);
+      let sa = sin(tilt);
+      let rot = mat2x2f(ca, -sa, sa, ca);
+
+      // Interactive cursor lensing / swirl wake around the pointer.
+      let interact = sunbird.param.star_interact;
+      let g_uv = uv - look * 0.008;
+      let to_cursor = g_uv - (mouse_uv - look * 0.008);
+      let m_dist = length(to_cursor);
+      let swirl_env = exp(-m_dist * m_dist * 96.0) * interact;
+      let tang = vec2f(-to_cursor.y, to_cursor.x);
+      let click_boost = 1.0 + 1.8 * click_eased;
+      let warped_uv = g_uv - (to_cursor * 0.21 + tang * 0.27) * swirl_env * click_boost;
+
+      let gp = rot * (warped_uv - vec2f(-0.04, 0.02));
+      // Gentle galactic plane curve.
+      let curve = gp.y - 0.05 * sin(gp.x * 1.9 + 0.4);
+      let band_env = exp(-curve * curve / 0.036);
+      // Early out well past the visible fade-out to save GPU work.
+      if (band_env < 0.001) {
+         return vec3f(0.0);
+      }
+
+      let core_d = (gp - vec2f(-0.20, 0.0)) * vec2f(1.4, 3.8);
+      let core_env = exp(-dot(core_d, core_d));
+      let warp = vec2f(fbm2(gp * 3.1 + vec2f(2.4, 5.1)), fbm2(gp * 3.1 + vec2f(8.7, 1.3)));
+      let cloud = fbm2(gp * vec2f(2.8, 6.2) + warp * 1.25);
+      // Dark interstellar dust rift running along the galactic equator.
+      let rift_noise = fbm2(gp * vec2f(4.2, 9.5) - warp * 0.95 + vec2f(12.3, 4.7));
+      let rift = smoothstep(0.40, 0.66, rift_noise) * exp(-curve * curve / 0.0055);
+
+      let dust_tint = sunbird.param.nebula_tint;
+      let core_col = mix(dust_tint, vec3f(0.96, 0.80, 0.64), 0.55);
+      var gas = dust_tint * (0.20 + 0.80 * cloud) * band_env * 0.42;
+      gas += core_col * core_env * (0.35 + 0.65 * cloud) * 0.36;
+      gas *= 1.0 - 0.76 * rift;
+
+      // Dense micro-star cluster confined strictly to the galactic band.
+      let star_amt = sunbird.param.stars;
+      let cluster_mask = band_env * (0.35 + 0.65 * cloud) * (1.0 - 0.72 * rift);
+      let c_far = star_layer(gp + vec2f(0.11, 0.23), 135.0, 0.18 * star_amt, tw_t, 14.0) * 0.68;
+      let c_mid = star_layer(gp + vec2f(0.47, 0.83), 78.0, 0.12 * star_amt, tw_t, 15.0) * 1.05;
+      let c_bright = star_layer(gp + vec2f(0.79, 0.17), 36.0, 0.055 * star_amt, tw_t, 17.0) * 1.45;
+      let cluster_stars = (c_far + c_mid + c_bright) * cluster_mask;
+
+      // Cursor starlight excitation & click ripple across the cluster.
+      let ripple = 0.5 + 0.5 * sin(m_dist * 34.0 - t * 6.5);
+      let excite = (exp(-m_dist * m_dist * 64.0) * 0.65 + exp(-m_dist * 11.0) * ripple * click_eased * 1.2) * interact;
+      let excite_glow = mix(dust_tint, vec3f(0.90, 0.95, 1.0), 0.65) * excite * band_env * 0.55;
+
+      return (gas + cluster_stars * (1.0 + excite * 1.4) + excite_glow) * sunbird.param.galaxy_glow;
+   }
+
+
+   fn segment(p: vec2f, a: vec2f, b: vec2f) -> f32 {
+      let ab = b - a;
+      let h = clamp(dot(p - a, ab) / max(dot(ab, ab), 0.0001), 0.0, 1.0);
+      return length(p - a - ab * h);
+   }
+   fn cursor_trail(p: vec2f, memo2: vec4f, s: f32, t: f32, click_eased: f32) -> vec3f {
+      let head = sunbird.mouse;
+      let tail = memo2.zw;
+      let span = length(head - tail);
+      if (span < 1.5 || span > 300.0 * s) {
+         return vec3f(0.0);
+      }
+      // Subtle Inkwell-style fluid curl along the ribbon edges.
+      let wisp = vec2f(
+         noise2(p / (36.0 * s) + vec2f(t * 0.35, -t * 0.22)),
+         noise2(p / (36.0 * s) + vec2f(-t * 0.25, t * 0.31) + vec2f(5.2, 1.7))
+      ) - vec2f(0.5);
+      let q = p + wisp * (14.0 * s);
+      let d_core = segment(q, tail, head) / (13.0 * s);
+      let d_halo = segment(q, tail, head) / (28.0 * s);
+      let speed_fade = clamp(span / (16.0 * s), 0.0, 1.0);
+      let glow = (exp(-d_core * d_core) * 0.72 + exp(-d_halo * d_halo) * 0.38) * speed_fade;
+      // Gentle Inkwell-inspired color shift across the trail.
+      let shift = 0.5 + 0.5 * sin(t * 0.7 + length(p - tail) / (90.0 * s));
+      let ink_a = mix(sunbird.param.nebula_tint, vec3f(0.52, 0.78, 1.0), 0.55);
+      let ink_b = vec3f(0.68, 0.54, 1.0);
+      let tint = mix(ink_a, ink_b, shift * 0.45);
+      return tint * glow * (0.36 + 0.24 * click_eased);
+   }
+
+   @fragment
+   fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+      let res = max(sunbird.resolution, vec2f(1.0));
+      let t = sunbird.time;
+      let tw_t = t * sunbird.param.twinkle;
+      let uv = (pos.xy - 0.5 * res) / res.y;
+      let mouse_uv = (sunbird.mouse - 0.5 * res) / res.y;
+      let look = mouse_uv * sunbird.param.parallax;
+
+      // Deep midnight sky gradient (#06080f to #0c111d).
+      let sky_v = clamp(pos.y / res.y, 0.0, 1.0);
+      let sky_top = vec3f(0.022, 0.030, 0.058);
+      let sky_bot = vec3f(0.048, 0.068, 0.118);
+      var color = mix(sky_top, sky_bot, pow(sky_v, 0.85));
+
+      let phase = current_phase();
+      let phase_angle = phase * TAU;
+      let sun_xy = vec2f(sin(phase_angle), 0.12 * cos(phase_angle * 0.5 + 0.4));
+      let lit_fraction = 0.5 - 0.5 * cos(phase_angle);
+
+      let radius = 0.265 * sunbird.param.size;
+      let shift = look * 0.018;
+      let moon_center = vec2f(0.05, -0.03) - shift;
+      let m = (uv - moon_center) / radius;
+      let r = length(m);
+
+      // Sample cached moon from the persistent buffer (with parallax offset).
+      var moon_sample = vec4f(0.0);
+      if (r < 1.04) {
+         let sample_pos = clamp(pos.xy + shift * res.y, vec2f(3.5, 1.5), res - vec2f(0.5));
+         moon_sample = sunbird_buffer(sample_pos);
+      }
+
+      // Milky Way star cluster behind the moon & sky stars.
+      if (sunbird.param.milky_way > 0.5 && moon_sample.a < 0.999) {
+         let memo2 = sunbird_texel(vec2i(2, 0));
+         let click_eased = smoothstep(0.0, 1.0, memo2.x);
+         color += milky_way_cluster(uv, mouse_uv, look, t, tw_t, click_eased) * (1.0 - moon_sample.a);
+      }
+
+      // Background starfield (masked behind the opaque moon disc).
+      let star_amt = sunbird.param.stars;
+      if (star_amt > 0.001 && moon_sample.a < 0.999) {
+         let s1 = star_layer(uv - look * 0.004, 84.0, 0.065 * star_amt, tw_t, 14.0) * 0.65;
+         let s2 = star_layer(uv - look * 0.010 + 0.37, 44.0, 0.042 * star_amt, tw_t, 14.0) * 1.05;
+         let s3 = star_layer(uv - look * 0.020 + 0.71, 22.0, 0.024 * star_amt, tw_t, 14.0) * 1.45;
+         color += (s1 + s2 + s3) * (1.0 - moon_sample.a);
+      }
+
+      // Corona & atmospheric halo around the lit limb.
+      let limb_dir = normalize(vec2f(m.x, -m.y) + vec2f(0.0001));
+      let side_bias = clamp(0.45 + 0.55 * dot(limb_dir, normalize(sun_xy + vec2f(0.0001))) * length(sun_xy), 0.28, 1.0);
+      let halo_dist = max(r - 0.98, 0.0);
+      let corona = (exp(-halo_dist * 3.8) * 0.18 + exp(-halo_dist * 12.0) * 0.28)
+         * (0.24 + 0.76 * lit_fraction)
+         * side_bias
+         * sunbird.param.glow;
+      color += vec3f(0.58, 0.70, 0.96) * corona * (1.0 - moon_sample.a * 0.85);
+
+      color = mix(color, moon_sample.rgb, moon_sample.a);
+
+      // Subtle stardust cursor trail when interactive starlight is enabled.
+      if (sunbird.param.star_interact > 0.5) {
+         let memo2_t = sunbird_texel(vec2i(2, 0));
+         color += cursor_trail(pos.xy, memo2_t, sunbird.scale, t, smoothstep(0.0, 1.0, memo2_t.x));
+      }
+
+      color *= 0.82 + 0.18 * sunbird.focused;
+      // Subtle dither to keep dark gradients smooth.
+      color += (hash21(pos.xy + fract(t) * 100.0) - 0.5) / 255.0;
+      return vec4f(max(color, vec3f(0.0)), 1.0);
+   }
+}
