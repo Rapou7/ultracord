@@ -1,7 +1,7 @@
 /**
  * @name Mainframe
  * @description Discord on a phosphor terminal: Consolas everywhere, square edges, glowing rules between the panels, a prompt in the title bar and the channel's name in brackets. Pick the phosphor color in the theme's settings, green, amber or anything else.
- * @version 1.0.0
+ * @version 1.0.1
  * @author Ultracord
  * @tags retro, minimal
  * @param phosphor color #7dff9a Phosphor
@@ -37,6 +37,11 @@
 #user-panels {
   border: 1px solid var(--rule);
   border-radius: 0;
+}
+/* Discord sizes the names in the member list for its own font, and Consolas is wider: room for about
+   eleven letters keeps them whole, and lines the server tags up in a column. */
+#member-list DisplayName > div {
+  min-width: 104px;
 }
 #chat-item:hover {
   background: var(--param-phosphor)10;
