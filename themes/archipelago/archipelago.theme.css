@@ -1,0 +1,96 @@
+/**
+ * @name Archipelago
+ * @description Discord's panels pulled apart into floating islands with soft corners and a hairline edge, over a deep sea. The corners and the accent are in the theme's settings.
+ * @version 1.0.0
+ * @author Ultracord
+ * @tags minimal
+ * @param round number 14 0..24 Corners
+ * @param accent color #5fc4b8 Accent
+ */
+:root {
+  --bg-tertiary: #060a0f;
+  --bg-secondary: #0e151d;
+  --bg-primary: #111a24;
+  --bg-elevated: #172230;
+  --accent-color: var(--param-accent);
+  --text-normal: #e4edf5;
+  --text-muted: #8ea2b5;
+  --ui-border-color: #1d2a37;
+  /* Discord's own frame and panel edges would double the islands' edges. */
+  --app-frame-border: #00000000;
+  --border-subtle: #00000000;
+  --sea: #060a0f;
+  --island: #0e151d;
+  --edge: #22313f;
+}
+/* Discord sizes most panels to fill their slot, so the sea comes from padding, insets and the slots themselves. */
+#app-body {
+  padding: 8px 8px 8px 0;
+}
+#app-body > div {
+  background: var(--sea);
+}
+#app-body > div > div {
+  background-tint: #00000000;
+}
+/* The sidebar's island is its header and its channel list. The list ends where Discord keeps room for the user panel, however tall the panel gets. */
+#sidebar-nav {
+  width: auto;
+  margin-right: 8px;
+  padding-bottom: 20px;
+}
+#sidebar-nav, #sidebar-nav > div {
+  background-tint: #00000000;
+}
+#sidebar-nav > div > div {
+  background: var(--island);
+  border: 1px solid var(--edge);
+  overflow: hidden;
+}
+#guild-header-row, #dm-header {
+  border-bottom-width: 0;
+  border-radius: var(--param-round)px var(--param-round)px 0 0;
+}
+/* In a server, Discord draws the channel list a pixel left of its header (the DM list, #dm-list-box, lines up). */
+#sidebar-nav > div > div[id]:not(#guild-header-row):not(#dm-header):not(#dm-list-box) {
+  position: relative;
+  left: 1px;
+}
+#sidebar-nav > div > div:not(#guild-header-row):not(#dm-header) {
+  border-radius: 0 0 var(--param-round)px var(--param-round)px;
+}
+#chat-pane {
+  margin-top: 8px;
+}
+/* A thread opened beside a forum: its chat keeps its height, so the gap comes from the pane around it. */
+#thread-pane {
+  padding-bottom: 8px;
+}
+#forum-page {
+  position: absolute;
+  inset: 8px 0 0 0;
+  width: auto;
+  height: auto;
+}
+#member-list {
+  position: absolute;
+  inset: 8px 0 0 8px;
+  width: auto;
+  height: auto;
+}
+#channel-header, #thread-header, #chat-pane, #forum-page, #member-list, #user-panels, #friends-main {
+  background: var(--island);
+  border: 1px solid var(--edge);
+  border-radius: var(--param-round)px;
+  overflow: hidden;
+}
+/* What the chat paints inside its island, like a thread's top bar, follows the island's corners. */
+#chat-pane > div, #chat-pane > div > div, #composer-backing {
+  border-radius: var(--param-round)px;
+}
+/* The "new messages" bar hangs from the top of the chat: detach it so it floats inside the island. */
+#new-messages-bar-frame {
+  margin-top: 6px;
+  border-radius: 8px;
+  overflow: hidden;
+}
