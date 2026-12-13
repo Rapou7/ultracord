@@ -1,12 +1,12 @@
 # Themes
 
-Sunbird themes Discord on desktop: a theme is a palette, a `.theme.css` file of custom properties,
-and the colors change everywhere. Pictures, fonts and the layout stay as they are.
+Sunbird themes Discord with a `.theme.css` file. Its custom properties are a palette that changes
+the colors everywhere, on desktop and on Android. On desktop, since Sunbird 0.8.2, the same file can
+also style Discord's elements (borders, rounding, spacing, hover states, text added with `::before`
+and `::after`), swap the font, give people settings and draw an animated background with a shader.
+Phones show the colors only.
 
-Sunbird 0.3.1 and older recolor what Discord draws from the broad colors below. The engine on
-Sunbird's main branch, in its next release, writes them into Discord's own table of named colors,
-which also brings one-color tweaks, `var()` and dark and light versions. Those sections say what
-older versions do with them.
+Some sections say what Sunbird 0.3.1 and older do: they recolor from the broad colors alone.
 
 ## Writing one
 
@@ -107,6 +107,70 @@ refuses the other order.
 A light theme that does not change with the mode says so with `@mode light` in the header, so
 Sunbird shades it as a light theme (hovers get darker, not lighter).
 
+### Settings
+
+A theme can give people settings, up to 16, one `@param` line each in the header:
+
+```css
+ * @param accent color #e3121b Accent
+ * @param corners number 16 0..24 Corners
+ * @param bars switch on Side bars
+ * @param mood select calm|wild Mood
+```
+
+Sunbird 0.8.2 and newer show them in the Themes tab, behind the gear on the theme's card, and the
+site shows them under the preview. The CSS reads each one as `var(--param-<name>)`: a number as
+itself, a color as `#rrggbb`, a switch as `1` or `0` and a select as the picked option.
+
+```css
+:root {
+  --accent-color: var(--param-accent);
+}
+```
+
+### Styling Discord's elements
+
+Since Sunbird 0.8.2, rules beside the variables style Discord's elements on desktop, as CSS styles a
+page. Discord has no HTML: its elements have IDs its developers wrote, like `#sidebar-nav` or
+`#user-panels`, which work like classes, and a rule names them in a path, with `>` for "directly
+under":
+
+```css
+:root {
+  --panel: #16181d;
+  --line: #53607933;
+}
+#sidebar-nav, #user-panels {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+#sidebar-nav:hover { border-color: var(--accent-color); }
+#user-panels > div:nth-child(1) { display: none; }
+#title-bar::after { content: "ultracord"; color: #8a8f98; font-size: 11px; }
+```
+
+The properties are close to CSS's: `background`, `background-tint` (tints the fills Discord draws on
+hover and selection), `color`, solid `border`s, `border-radius`, `padding`, `margin`, `width` and
+`height`, `gap`, `position`, `display: none`, `opacity`, `overflow` and the flex alignments.
+`::before` and `::after` add a box with `content` and its own font. `#x::text`, `::icon`, `::image`
+and `::box` reach what an element paints, and `:hover` goes on a container with an ID. Lengths are
+pixels at 100% zoom (`dpx` for hairlines). There are no classes, sibling selectors, `!important`
+or pictures. Element rules can sit inside `.theme-dark` and `.theme-light` for one mode.
+[Sunbird's reference](https://github.com/sunbird-tools/sunbird/blob/main/docs/element-rules.md)
+has the full tables, and the check refuses what Sunbird would leave out.
+
+### Fonts
+
+`@font-face` swaps one of Discord's fonts for a family people have installed:
+
+```css
+@font-face { font-family: "gg sans"; src: local("Inter"); }
+```
+
+A store theme is one file, so it cannot bring font files: the check takes `local()` only, and warns
+that only people with that font see it. Others keep Discord's.
+
 ### Shaders
 
 A theme can draw an animated background with a shader: an `@shader background` block of WGSL,
@@ -202,7 +266,8 @@ the theme's card. Only port a palette whose license allows it, such as MIT.
 Raise `@version` whenever the file changes (its `@tags` aside): the site's Download buttons serve each version from
 a GitHub release, which keeps one file per version and counts its downloads.
 
-`npm run check` refuses a theme with other rules than these blocks, or whose text is hard to read
-on its backgrounds (under 4.5:1 for text, 3:1 for secondary text), in each of its modes. To try
-one, put the file in Sunbird's themes folder (Sunbird's `desktop-themes` plugin has a button that
-opens it) and pick it there.
+`npm run check` refuses a rule Sunbird would leave out, and a theme whose text is hard to read on
+its backgrounds (under 4.5:1 for text, 3:1 for secondary text), in each of its modes. To try one, in
+Discord open Settings, then Themes under Sunbird, and import the file (or put it in the themes
+folder, which Open Folder shows). The Edit button on its card opens it in your text editor, and
+what you save shows right away.

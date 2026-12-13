@@ -226,6 +226,32 @@ export function paramLayout(params) {
   return out;
 }
 
+/**
+ * The theme's settings, `@param` tags as Sunbird reads them (crates/themes/src/params.rs). Its CSS
+ * reads each one as `var(--param-<name>)`, a shader as `sunbird.param.<name>`.
+ */
+export function themeParams(css, errors) {
+  const params = [];
+  for (const value of headerTags(css, 'param')) {
+    const param = parseParam(value);
+    if (!param) errors.push(`@param ${value}: not a setting Sunbird reads (see its kinds: number, color, switch, select)`);
+    else if (params.some((known) => known.name === param.name)) errors.push(`@param ${param.name} is given twice`);
+    else params.push(param);
+  }
+  if (params.length > MAX_PARAMS) errors.push(`the theme has ${params.length} @param, over Sunbird's ${MAX_PARAMS}`);
+  return params;
+}
+
+/** What `var(--param-<name>)` reads for each setting: `values` where given, else the default. */
+export function paramVars(params, values = {}) {
+  const out = {};
+  for (const param of params) {
+    const value = values[param.name] ?? param.default;
+    out[`param-${param.name}`] = param.kind === 'switch' ? (value ? '1' : '0') : String(value);
+  }
+  return out;
+}
+
 /** Every `@key value` line of the header comment, for tags a theme can give more than once. */
 export function headerTags(css, key) {
   const comment = /\/\*([\s\S]*?)\*\//.exec(css)?.[1] ?? '';
@@ -387,7 +413,7 @@ function uncommented(code) {
  * returns what the catalog says of its background shader, or null without one. The code itself
  * is compiled where it runs: Sunbird reports its errors, and so does the site's preview.
  */
-function checkShaders(shaders, fields, errors, warnings, css) {
+function checkShaders(shaders, fields, errors, warnings, css, params, cssReads) {
   for (const shader of shaders) {
     if (!shader.closed) errors.push(`@shader ${shader.name}: the block is not closed`);
     if (shader.name.toLowerCase() !== 'background') errors.push(`@shader ${shader.name}: Sunbird only draws "@shader background"`);
@@ -425,21 +451,12 @@ function checkShaders(shaders, fields, errors, warnings, css) {
   }
   if (images.length > MAX_IMAGES) errors.push(`the theme names ${images.length} pictures, over Shader Background's ${MAX_IMAGES}`);
 
-  const params = [];
-  for (const value of headerTags(css, 'param')) {
-    const param = parseParam(value);
-    if (!param) errors.push(`@param ${value}: not a setting Shader Background reads (see its kinds: number, color, switch, select)`);
-    else if (params.some((known) => known.name === param.name)) errors.push(`@param ${param.name} is given twice`);
-    else params.push(param);
-  }
-  if (params.length > MAX_PARAMS) errors.push(`the theme has ${params.length} @param, over Shader Background's ${MAX_PARAMS}`);
-  else if (paramLayout(params).length < params.length) errors.push(`the settings take more than ${PARAM_BYTES} bytes: use fewer colors`);
-
   if (!background) {
     for (const key of ['backdrop', 'resolution']) if (fields[key]) warnings.push(`@${key} only applies to a theme with a @shader background`);
-    if (images.length || params.length) warnings.push('@image and @param only apply to a theme with a @shader background');
+    if (images.length) warnings.push('@image only applies to a theme with a @shader background');
     return null;
   }
+  if (paramLayout(params).length < params.length) errors.push(`the settings take more than ${PARAM_BYTES} bytes the shader reads: use fewer colors`);
 
   const bytes = new TextEncoder().encode(background.code).length;
   if (bytes > MAX_SHADER_BYTES) errors.push(`the shader is ${bytes} bytes, over Sunbird's limit of ${MAX_SHADER_BYTES}`);
@@ -466,7 +483,9 @@ function checkShaders(shaders, fields, errors, warnings, css) {
     else if (!params.some((param) => param.name === match[2])) errors.push(`the shader reads sunbird.param.${match[2]}: add "@param ${match[2]} ..." to the header`);
   }
   for (const param of params) {
-    if (!new RegExp(`\\bparam\\s*\\.\\s*${param.name}\\b`).test(code)) warnings.push(`@param ${param.name} is never read by the shader`);
+    if (!new RegExp(`\\bparam\\s*\\.\\s*${param.name}\\b`).test(code) && !cssReads.has(param.name)) {
+      warnings.push(`@param ${param.name} is never read: not by the shader (sunbird.param.${param.name}) nor by the CSS (var(--param-${param.name}))`);
+    }
   }
 
   const reads = new Set();
@@ -565,7 +584,421 @@ function parseHeader(css) {
   return fields;
 }
 
-/* The stylesheet: `selector { --name: value; }` blocks, and `@media (prefers-color-scheme)` around them. */
+/*
+ * Element rules (Sunbird 0.8.2, docs/element-rules.md): rules beside the tokens whose selectors
+ * name Discord's elements by their IDs (`#sidebar-nav`) and component types, with a set of CSS
+ * properties. Read here as `crates/themes/src/elements` reads them, so a rule Sunbird would leave
+ * out is caught before the merge.
+ */
+
+/** How many rules, and declarations in them, Sunbird reads in each mode. */
+export const MAX_RULES = 4096;
+const MAX_DECLARATIONS = 65536;
+const MAX_SELECTOR_BYTES = 1024;
+const MAX_CONTENT_BYTES = 200;
+/** What a selector ends in, past a container: what the element paints, or one added to it. */
+const ENDINGS = ['text', 'icon', 'image', 'box', 'before', 'after'];
+/** Selectors that are the token reader's, like `:root`: a property in them does nothing. */
+const TOKEN_READER = new Set(['*', 'body', '#app-mount', 'html']);
+
+/** `text` split on `separator` where it is outside quotes and parentheses. */
+function splitTop(text, separator) {
+  const out = [];
+  let depth = 0;
+  let quote = null;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === quote) quote = null;
+    } else if (c === '"' || c === "'") {
+      quote = c;
+    } else if (c === '(') {
+      depth++;
+    } else if (c === ')') {
+      depth = Math.max(0, depth - 1);
+    } else if (depth === 0 && (separator === ' ' ? /\s/.test(c) : c === separator)) {
+      out.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  out.push(text.slice(start));
+  return out.map((part) => part.trim()).filter((part) => part !== '');
+}
+
+/** What one part of a selector says, or why Sunbird would leave the selector out. */
+function readPart(part, last) {
+  if (part.startsWith('.')) return { error: `there are no classes: an ID is written #${part.slice(1).split(/[:[]/)[0]}` };
+  if (part === 'img') return { error: 'the images an element paints are #x::image' };
+  if (/^div#/.test(part)) return { error: `an ID stands alone: ${part.slice(3).split(/[:[]/)[0]}` };
+  // The ending: `::text`, `::before`... always last.
+  let rest = part;
+  let ending = null;
+  const endAt = rest.search(/::(?:text|icon|image|box|before|after)$/);
+  if (endAt > 0) {
+    ending = rest.slice(endAt + 2);
+    rest = rest.slice(0, endAt);
+  }
+  const name = /^(#[A-Za-z0-9_*{}-]+|\*|div|svg|node|[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)/.exec(rest)?.[1];
+  if (!name) return { error: `"${part}": a part starts with an #id, a type name, * or div` };
+  rest = rest.slice(name.length);
+  const kind = name.startsWith('#') ? 'id' : ['*', 'div', 'svg', 'node'].includes(name) ? name : 'type';
+  if (kind === 'id' && name.length === 1) return { error: `"${part}" is not an ID` };
+  let position = null;
+  let hover = false;
+  while (rest) {
+    let match;
+    if (rest.startsWith('::')) {
+      return { error: `"${rest}" is not an ending here: the endings are ::text, ::icon, ::image, ::box, ::before and ::after, and they go last` };
+    } else if ((match = /^\[([^\]]*)\]/.exec(rest))) {
+      if (match[1].trim() !== 'id' || !['div', '*'].includes(kind)) return { error: `"${part}": the one attribute is [id], on div, a container that has an ID` };
+    } else if ((match = /^:not\(([^()]*(?:\([^()]*\))?[^()]*)\)/.exec(rest))) {
+      const inner = match[1].trim();
+      if (/[,]/.test(inner)) return { error: `"${part}": :not(a, b) is written :not(a):not(b)` };
+      if (/[\s>]/.test(inner)) return { error: `"${part}": :not() holds one part, without spaces or >` };
+      if (inner.startsWith(':not')) return { error: `"${part}": :not() holds no :not()` };
+      if (!/^(?:#[A-Za-z0-9_*{}-]+|div|\[id\]|[A-Za-z_][A-Za-z0-9_:]*|:first-child|:last-child|:nth-child\((?:\d+|odd|even)\)|:nth-last-child\(\d+\))$/.test(inner)) {
+        return { error: `"${part}": :not() takes a name, div, [id] or a position` };
+      }
+    } else if ((match = /^:(first-child|last-child)(?![\w-])/.exec(rest)) || (match = /^:(nth-child|nth-last-child)\(([^)]*)\)/.exec(rest))) {
+      if (position) return { error: `"${part}": one position to a part` };
+      const arg = match[2]?.trim();
+      if (match[1] === 'nth-child' && !/^(?:[1-9]\d*|odd|even)$/.test(arg)) return { error: `"${part}": a position is a number from 1, odd or even` };
+      if (match[1] === 'nth-last-child' && !/^[1-9]\d*$/.test(arg)) return { error: `"${part}": a position from the end is a number from 1` };
+      position = match[0];
+    } else if ((match = /^:hover(?![\w-])/.exec(rest))) {
+      hover = true;
+    } else if ((match = /^:([\w-]+)/.exec(rest))) {
+      return { error: `"${part}": :${match[1]} is not read, :hover is the one state` };
+    } else {
+      return { error: `"${part}" is not a selector part Sunbird reads` };
+    }
+    rest = rest.slice(match[0].length);
+  }
+  if (hover && (!last || ending || kind !== 'id')) return { error: `"${part}": :hover goes at the very end, on a container with an ID` };
+  if ((kind === 'svg' || kind === 'node' || ending) && !last) return { error: `"${part}": svg, node and an ending like ::text go last` };
+  if (ending && position) return { error: `"${part}": what is painted is found by names alone, without a position` };
+  if (kind === 'type' && last && !ending) return { error: `"${part}": a type name is never what a rule styles, name a container under it` };
+  return { kind, ending, hover };
+}
+
+/** What a selector styles, `{ target, hover }`, or `{ error }`. */
+export function readSelector(selector) {
+  if (new TextEncoder().encode(selector).length > MAX_SELECTOR_BYTES) return { error: `a selector is at most ${MAX_SELECTOR_BYTES} bytes` };
+  if (TOKEN_READER.has(selector)) return { error: `"${selector}" holds variables, like :root: put them in :root and name an element (#id) to style it` };
+  if (/[+~]/.test(selector.replace(/\([^)]*\)/g, ''))) return { error: `"${selector}": there are no sibling combinators, a path holds an element's ancestors` };
+  const words = selector.replace(/>/g, ' > ').trim().split(/\s+/);
+  if (words[0] === '>' || words.at(-1) === '>' || words.some((word, i) => word === '>' && words[i + 1] === '>')) {
+    return { error: `"${selector}": > needs an element on both sides` };
+  }
+  const parts = words.filter((word) => word !== '>');
+  let read;
+  for (const [i, part] of parts.entries()) {
+    read = readPart(part, i === parts.length - 1);
+    if (read.error) return read;
+  }
+  const target = read.ending ?? (['svg', 'node'].includes(read.kind) ? read.kind : 'div');
+  return { target, hover: read.hover };
+}
+
+const ALIGN = ['start', 'end', 'flex-start', 'flex-end', 'center', 'baseline', 'stretch'];
+const FLEX = {
+  'flex-direction': ['row', 'column', 'row-reverse', 'column-reverse'],
+  'align-items': ALIGN,
+  'align-self': ALIGN,
+  'justify-content': ['start', 'end', 'flex-start', 'flex-end', 'center', 'stretch', 'space-between', 'space-evenly', 'space-around'],
+};
+
+/** A length's kind: px, dpx, fraction or auto, or null. */
+function lengthKind(text) {
+  const number = (value) => /^[-+]?(?:\d+\.?\d*|\.\d+)$/.test(value);
+  if (text === 'auto') return 'auto';
+  if (text.endsWith('%') && number(text.slice(0, -1))) return 'fraction';
+  if (text.endsWith('dpx') && number(text.slice(0, -3))) return 'dpx';
+  if (text.endsWith('px') && number(text.slice(0, -2))) return 'px';
+  if (text === '0') return 'px';
+  return null;
+}
+
+/** The sides a name sets: `[edges, count]` for padding, margin, inset, border widths and corners. */
+function edgeOf(name) {
+  const SIDES = ['top', 'right', 'bottom', 'left'];
+  const LOGICAL_ONE = ['block-start', 'inline-end', 'block-end', 'inline-start'];
+  const two = (word) => (word === 'inline' || word === 'block' ? 2 : LOGICAL_ONE.includes(word) ? 1 : null);
+  const side = (word) => two(word) ?? (SIDES.includes(word) ? 1 : null);
+  if (SIDES.includes(name)) return ['inset', 1];
+  for (const edges of ['padding', 'margin', 'inset']) {
+    if (name === edges) return [edges, 4];
+    if (name.startsWith(`${edges}-`)) {
+      const rest = name.slice(edges.length + 1);
+      const count = edges === 'inset' ? two(rest) : side(rest);
+      return count ? [edges, count] : null;
+    }
+  }
+  if (name === 'border-width') return ['border-width', 4];
+  if (name === 'border-radius') return ['radius', 4];
+  const width = /^border-(.+)-width$/.exec(name);
+  if (width && side(width[1])) return ['border-width', side(width[1])];
+  const corner = /^border-(top-left|top-right|bottom-right|bottom-left)-radius$/.exec(name);
+  if (corner) return ['radius', 1];
+  return null;
+}
+
+/**
+ * What one declaration sets, as a list of kinds such as `background` or `edge:padding`, or a
+ * string saying why Sunbird leaves it out. `var()` is resolved already, `color` reads a color.
+ */
+export function readDeclaration(name, text, color) {
+  if (/!\s*important\s*$/i.test(text)) return 'there is no !important: a later rule wins';
+  const parts = splitTop(text, ' ');
+  const one = () => (parts.length === 1 ? parts[0] : null);
+  const edge = edgeOf(name);
+  if (edge) {
+    const [edges, count] = edge;
+    const fits = count === 4 ? parts.length >= 1 && parts.length <= 4 : count === 2 ? parts.length <= 2 : parts.length === 1;
+    if (!parts.length || !fits) return `${name}: one to four lengths for four sides, one or two for two, one for one`;
+    for (const part of parts) {
+      const kind = lengthKind(part);
+      if (!kind) return `${name}: "${part}" is not a length (12px, 1dpx, 50% or auto)`;
+      if (kind === 'fraction' && ['border-width', 'radius'].includes(edges)) return `${name} cannot be ${part}: write px`;
+      if (kind === 'auto' && !['margin', 'inset'].includes(edges)) return `${name} cannot be auto`;
+    }
+    return [`edge:${edges}`];
+  }
+  if (name in FLEX) return FLEX[name].includes(one()) ? ['flex'] : `${name} is one of ${FLEX[name].join(', ')}`;
+  const isColor = (value) => value !== null && color(value);
+  const number = (unit, least, most) => {
+    const value = one();
+    if (value === null || !value.endsWith(unit)) return false;
+    const n = Number(value.slice(0, value.length - unit.length));
+    return value.length > unit.length && Number.isFinite(n) && n >= least && n <= most;
+  };
+  switch (name) {
+    case 'background':
+    case 'background-color':
+      return isColor(one()) ? ['background'] : `${name}: "${text}" is not a color Sunbird reads (pictures and gradients are not)`;
+    case 'background-tint':
+      return isColor(one()) ? ['background-tint'] : `${name}: "${text}" is not a color`;
+    case 'color':
+      return isColor(one()) ? ['color'] : `color: "${text}" is not a color`;
+    case 'border-color':
+      return isColor(one()) ? ['border-color'] : `border-color: "${text}" is not a color`;
+    case 'border': {
+      const said = parts.filter((part) => part !== 'solid');
+      if (said.length !== 2) return 'border is <width> solid <color>, and solid is the one style';
+      const kind = lengthKind(said[0]);
+      if (kind !== 'px' && kind !== 'dpx') return 'border: the width is a length in px';
+      return isColor(said[1]) ? ['edge:border-width', 'border-color'] : `border: "${said[1]}" is not a color`;
+    }
+    case 'opacity':
+      return number('', 0, 1) ? ['opacity'] : 'opacity is a number from 0 to 1';
+    case 'gap':
+      if (one() === 'auto') return 'gap cannot be auto';
+      return one() && lengthKind(one()) ? ['gap'] : 'gap is one length';
+    case 'width':
+    case 'height':
+    case 'min-width':
+    case 'min-height':
+    case 'max-width':
+    case 'max-height':
+      return one() && lengthKind(one()) ? [name.startsWith('m') ? 'size:limit' : 'size'] : `${name} is one length: 12px, 1dpx, 50% or auto`;
+    case 'position':
+      return ['absolute', 'relative'].includes(one()) ? ['position'] : 'position is absolute or relative';
+    case 'display':
+      return one() === 'none' ? ['hidden'] : 'display is none: an element is flex or block as Discord made it';
+    case 'overflow':
+      return ['visible', 'clip', 'hidden'].includes(one()) ? ['overflow'] : 'overflow is visible, clip or hidden';
+    case 'font-size':
+    case 'line-height':
+      return number('px', 1, 1000) ? ['font'] : `${name} is 1px to 1000px`;
+    case 'font-weight':
+      return number('', 1, 1000) ? ['font'] : 'font-weight is a number from 1 to 1000';
+    case 'font-family':
+      return /^(["'])[^"']+\1/.test(text.trim()) ? ['font'] : 'font-family names a family in quotes, such as "DM Mono"';
+    case 'content': {
+      const quoted = /^(["'])(.*)\1$/s.exec(text.trim());
+      if (!quoted || quoted[2].includes(quoted[1]) || /[\\\n]/.test(quoted[2]) || new TextEncoder().encode(quoted[2]).length > MAX_CONTENT_BYTES) {
+        return `content is one quoted line of up to ${MAX_CONTENT_BYTES} bytes, without escapes`;
+      }
+      return ['content'];
+    }
+    default:
+      return `unknown property "${name}"`;
+  }
+}
+
+/** Whether a kind from `readDeclaration` does anything on `target`, in a `:hover` block or not. */
+function accepts(target, hover, kind) {
+  const rectangle = ['background', 'border-color', 'edge:border-width', 'edge:radius'].includes(kind);
+  if (target === 'div') return kind !== 'font' && kind !== 'content';
+  if (hover) return false;
+  switch (target) {
+    case 'svg':
+      return ['color', 'size', 'opacity', 'hidden'].includes(kind);
+    case 'node':
+      return ['edge:padding', 'edge:margin', 'edge:inset', 'size', 'size:limit', 'gap', 'position', 'hidden'].includes(kind);
+    case 'text':
+    case 'icon':
+      return kind === 'color';
+    case 'image':
+      return kind === 'edge:radius';
+    case 'box':
+      return rectangle || kind === 'background-tint';
+    default: // before, after
+      return rectangle || ['font', 'edge:inset', 'edge:padding', 'size', 'content', 'color', 'opacity', 'position'].includes(kind);
+  }
+}
+
+const WHAT = {
+  div: 'a container', svg: 'an svg', node: 'a node', text: '::text', icon: '::icon', image: '::image',
+  box: '::box', before: '::before', after: '::after',
+};
+
+/**
+ * Checks the element rules of one mode: `rules` as `[{ selector, body, line }]`, `vars` its
+ * variables. Returns how many rules Sunbird keeps. `resolve` puts in `var()`.
+ */
+export function checkRules(rules, vars, resolve, color, errors, warnings, label = '') {
+  let count = 0;
+  let declarations = 0;
+  const withContent = new Set();
+  const added = [];
+  for (const { selector: list, body } of rules) {
+    const selectors = splitTop(list, ',');
+    const reads = selectors.map((selector) => [selector, readSelector(selector)]);
+    for (const [selector, read] of reads) if (read.error) errors.push(`${label}${read.error}`);
+    const kept = reads.filter(([, read]) => !read.error);
+    count += kept.length;
+    for (const item of splitTop(body, ';')) {
+      const at = item.indexOf(':');
+      if (at < 0) {
+        errors.push(`${label}${list}: "${item}" is not a declaration`);
+        continue;
+      }
+      const name = item.slice(0, at).trim().toLowerCase();
+      const raw = item.slice(at + 1).trim();
+      declarations++;
+      if (name.startsWith('--')) {
+        errors.push(`${label}${list}: variables go in :root, .theme-dark or .theme-light, not in an element rule`);
+        continue;
+      }
+      const value = resolve(raw, vars);
+      if (value === null) {
+        errors.push(`${label}${list} { ${name}: ${raw} } refers to a variable the theme does not set`);
+        continue;
+      }
+      const kinds = readDeclaration(name, value, color);
+      if (typeof kinds === 'string') {
+        errors.push(`${label}${list}: ${kinds}`);
+        continue;
+      }
+      for (const [selector, read] of kept) {
+        for (const kind of kinds) {
+          if (!accepts(read.target, read.hover, kind)) {
+            errors.push(`${label}${selector}: ${name} does nothing on ${read.hover ? 'a :hover of anything but a container' : WHAT[read.target]}`);
+            break;
+          }
+        }
+        if (name === 'content') withContent.add(selector);
+      }
+    }
+    for (const [selector, read] of kept) if (read.target === 'before' || read.target === 'after') added.push(selector);
+  }
+  for (const selector of new Set(added)) {
+    if (!withContent.has(selector)) warnings.push(`${label}${selector} is added only with a content, even content: ""`);
+  }
+  if (count > MAX_RULES) errors.push(`${label}the theme has ${count} element rules, over Sunbird's ${MAX_RULES}`);
+  if (declarations > MAX_DECLARATIONS) errors.push(`${label}the element rules hold ${declarations} declarations, over Sunbird's ${MAX_DECLARATIONS}`);
+  return count;
+}
+
+/** One `@font-face`: the families it brings. A store theme is one file, so only `local()` works. */
+export function checkFontFace(body, errors, warnings) {
+  const descriptors = {};
+  for (const item of splitTop(body, ';')) {
+    const at = item.indexOf(':');
+    if (at > 0) descriptors[item.slice(0, at).trim().toLowerCase()] = item.slice(at + 1).trim();
+  }
+  const family = /^(["'])([^"']+)\1$/.exec(descriptors['font-family'] ?? '')?.[2];
+  if (!family) {
+    errors.push('@font-face needs font-family: a family in quotes, such as "gg sans"');
+    return null;
+  }
+  const src = descriptors.src ?? '';
+  const local = /^local\(\s*(["'])([^"']+)\1\s*\)$/i.exec(src)?.[2];
+  if (/^url\(/i.test(src)) {
+    errors.push(`@font-face "${family}": the store gives out the theme as one file, so it cannot bring font files. Use src: local("Family") with a font people may have`);
+    return null;
+  }
+  if (!local) {
+    errors.push(`@font-face "${family}": src is local("Family")`);
+    return null;
+  }
+  for (const key of Object.keys(descriptors)) {
+    if (!['font-family', 'src'].includes(key)) warnings.push(`@font-face "${family}": ${key} is left out, the font's own weights and styles are used`);
+  }
+  warnings.push(`@font-face "${family}" uses "${local}", so it changes Discord's font only for people who have it installed`);
+  return { family, local };
+}
+
+/**
+ * The items of a block's body: declarations `{ name, value }` and nested blocks
+ * `{ selector, body }`, in order, as `{ items, error }`.
+ */
+export function blockItems(text) {
+  const items = [];
+  let i = 0;
+  let start = 0;
+  let quote = null;
+  let parens = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (quote) {
+      if (c === quote) quote = null;
+    } else if (c === '"' || c === "'") {
+      quote = c;
+    } else if (c === '(') {
+      parens++;
+    } else if (c === ')') {
+      parens = Math.max(0, parens - 1);
+    } else if (parens === 0 && c === ';') {
+      const decl = text.slice(start, i).trim();
+      if (decl) items.push({ declaration: decl });
+      start = i + 1;
+    } else if (parens === 0 && c === '{') {
+      const selector = text.slice(start, i).trim();
+      let depth = 1;
+      let j = i + 1;
+      let inner = null;
+      for (; j < text.length; j++) {
+        if (inner) {
+          if (text[j] === inner) inner = null;
+        } else if (text[j] === '"' || text[j] === "'") {
+          inner = text[j];
+        } else if (text[j] === '{') {
+          depth++;
+        } else if (text[j] === '}' && --depth === 0) {
+          break;
+        }
+      }
+      if (depth) return { items, error: 'a block is not closed' };
+      items.push({ selector, body: text.slice(i + 1, j) });
+      i = j;
+      start = j + 1;
+    } else if (parens === 0 && c === '}') {
+      return { items, error: 'a } closes nothing' };
+    }
+    i++;
+  }
+  const tail = text.slice(start).trim();
+  if (tail) items.push({ declaration: tail });
+  return { items, error: null };
+}
+
+/*
+ * The stylesheet: `selector { --name: value; }` blocks, and `@media (prefers-color-scheme)` around them,
+ * element rules beside them or nested in a mode's block, and `@font-face`.
+ */
 
 const SCOPES = { ':root': 'root', '.theme-dark': 'dark', '.theme-light': 'light' };
 
@@ -596,29 +1029,35 @@ function blocks(text, errors) {
 }
 
 /**
- * The custom properties of each scope: `{ root, dark, light }`, each `{ name: value }`. `order`
- * gets the scope of each block, in the file's order.
+ * The custom properties of each scope, `scopes: { root, dark, light }` each `{ name: value }`, the
+ * element rules of each (`rules`, `[{ selector, body }]`, root's for both modes) and the fonts.
+ * `order` gets the scope of each variable block, in the file's order.
  */
-function parseScopes(body, errors, order) {
+function parseScopes(body, errors, warnings, order) {
   const scopes = { root: {}, dark: {}, light: {} };
+  const rules = { root: [], dark: [], light: [] };
+  const fonts = [];
   const read = (selector, inner, forced) => {
     const scope = SCOPES[selector];
-    if (!scope) {
-      errors.push(`"${selector}" is not a block Sunbird reads (use :root, .theme-dark or .theme-light, one per block)`);
-      return;
-    }
     // Under `@media (prefers-color-scheme: light)`, `:root` is the light mode's.
     const into = forced && scope === 'root' ? forced : scope;
     if (forced && into !== forced) {
       errors.push(`${selector} inside a ${forced} @media block never applies`);
       return;
     }
-    order.push(into);
-    for (const declaration of inner.split(';')) {
-      if (!declaration.trim()) continue;
-      const match = /^\s*--([^:\s]+)\s*:\s*(.+?)\s*$/s.exec(declaration);
+    const { items, error } = blockItems(inner);
+    // Only variables count for older Sunbird's order, which reads no element rules.
+    if (items.some((item) => item.declaration !== undefined)) order.push(into);
+    if (error) errors.push(`${selector}: ${error}`);
+    for (const item of items) {
+      if (item.selector !== undefined) {
+        if (item.selector.startsWith('@') || SCOPES[item.selector]) errors.push(`"${item.selector}" inside ${selector} is not read`);
+        else rules[into].push({ selector: item.selector, body: item.body });
+        continue;
+      }
+      const match = /^\s*--([^:\s]+)\s*:\s*(.+?)\s*$/s.exec(item.declaration);
       if (!match) {
-        errors.push(`not a custom property: "${declaration.trim()}"`);
+        errors.push(`not a custom property: "${item.declaration}" (${selector} holds variables: style an element in a rule of its own, like #sidebar-nav { ... })`);
         continue;
       }
       const [, key, value] = match;
@@ -627,17 +1066,37 @@ function parseScopes(body, errors, order) {
       else scopes[into][key] = value.replace(/\s+/g, ' ');
     }
   };
-  for (const [selector, inner] of blocks(body, errors)) {
+  const top = blockItems(body);
+  if (top.error) errors.push(top.error);
+  for (const item of top.items) {
+    if (item.selector === undefined) {
+      errors.push(`unexpected "${item.declaration.slice(0, 40)}" outside a block`);
+      continue;
+    }
+    const { selector, body: inner } = item;
     const media = /^@media\s*\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)$/i.exec(selector);
     if (media) {
-      for (const [nested, nestedBody] of blocks(inner, errors)) read(nested, nestedBody, media[1].toLowerCase());
+      const mode = media[1].toLowerCase();
+      const nested = blockItems(inner);
+      if (nested.error) errors.push(`${selector}: ${nested.error}`);
+      for (const n of nested.items) {
+        if (n.selector === undefined) errors.push(`unexpected "${n.declaration.slice(0, 40)}" in ${selector}`);
+        else if (SCOPES[n.selector]) read(n.selector, n.body, mode);
+        else if (n.selector.startsWith('@')) errors.push(`"${n.selector}" inside ${selector} is not read`);
+        else rules[mode].push({ selector: n.selector, body: n.body });
+      }
+    } else if (/^@font-face$/i.test(selector)) {
+      const face = checkFontFace(inner, errors, warnings);
+      if (face) fonts.push(face);
     } else if (selector.startsWith('@')) {
-      errors.push(`"${selector}" is not allowed: only @media (prefers-color-scheme: dark|light)`);
-    } else {
+      errors.push(`"${selector}" is not read: only @media (prefers-color-scheme: dark|light), @font-face and @shader background`);
+    } else if (SCOPES[selector]) {
       read(selector, inner, null);
+    } else {
+      rules.root.push({ selector, body: inner });
     }
   }
-  return scopes;
+  return { scopes, rules, fonts };
 }
 
 /** `value` with every `var(--name, fallback)` replaced from `vars`, or null when one is missing. */
@@ -669,26 +1128,27 @@ function resolve(value, vars, seen = []) {
 }
 
 /** The names `var()` refers to anywhere in the theme: palette variables rather than Discord colors. */
-function referenced(scopes) {
+function referenced(scopes, rules = {}) {
   const names = new Set();
-  for (const vars of Object.values(scopes)) {
-    for (const value of Object.values(vars)) {
-      for (const match of value.matchAll(/var\(\s*--([a-z0-9-]+)/gi)) names.add(match[1].toLowerCase());
-    }
+  const texts = [...Object.values(scopes).flatMap((vars) => Object.values(vars)),
+    ...Object.values(rules).flat().map((rule) => rule.body)];
+  for (const value of texts) {
+    for (const match of value.matchAll(/var\(\s*--([a-z0-9-]+)/gi)) names.add(match[1].toLowerCase());
   }
   return names;
 }
 
 /** What Discord shows in `mode`: the broad colors (derived like Sunbird when left out), the other tokens, the rounding. */
-function look(scopes, mode, errors, label) {
-  const vars = { ...scopes.root, ...scopes[mode] };
+function look(scopes, mode, errors, label, rules, settings = {}) {
+  const own = { ...scopes.root, ...scopes[mode] };
+  const vars = { ...settings, ...own };
   const resolved = {};
-  for (const [key, value] of Object.entries(vars)) {
+  for (const [key, value] of Object.entries(own)) {
     const out = resolve(value, vars);
     if (out === null) errors.push(`${label}--${key}: "${value}" refers to a variable the theme does not set`);
     else resolved[key] = out;
   }
-  const helpers = referenced(scopes);
+  const helpers = referenced(scopes, rules);
   const rgba = {};
   for (const [key, value] of Object.entries(resolved)) {
     if (key in CONTROLS || key === 'override-nitro') continue;
@@ -739,7 +1199,7 @@ function look(scopes, mode, errors, label) {
  * Checks the theme `css` that lives in `themes/<name>/<name>.theme.css`. `errors` block the merge,
  * `warnings` are for the reviewer.
  */
-export function checkTheme(name, css) {
+export function checkTheme(name, css, { settings: picked = {} } = {}) {
   const file = `${name}.theme.css`;
   const errors = [];
   const warnings = [];
@@ -755,15 +1215,24 @@ export function checkTheme(name, css) {
   if (mode && !['dark', 'light'].includes(mode)) errors.push(`@mode must be dark or light (got "${fields.mode}")`);
 
   const { rest, shaders } = extractShaders(css);
-  const shader = checkShaders(shaders, fields, errors, warnings, css);
+  const body = rest.replace(/\/\*[\s\S]*?\*\//g, '').trim();
+  const params = themeParams(css, errors);
+  const cssReads = new Set([...body.matchAll(/var\(\s*--param-([A-Za-z0-9_]+)/g)].map((match) => match[1]));
+  for (const read of cssReads) {
+    if (!params.some((param) => param.name === read)) errors.push(`the CSS reads var(--param-${read}): add "@param ${read} ..." to the header`);
+  }
+  const shader = checkShaders(shaders, fields, errors, warnings, css, params, cssReads);
+  if (!shader) {
+    for (const param of params) if (!cssReads.has(param.name)) warnings.push(`@param ${param.name} is never read: the CSS reads it as var(--param-${param.name})`);
+  }
   const tags = checkTags(css, errors);
 
-  // Blocks of custom properties and comments, nothing else: no imports, URLs or component rules,
-  // which Sunbird would ignore anyway.
-  const body = rest.replace(/\/\*[\s\S]*?\*\//g, '').trim();
-  if (/url\(|@import|expression\(/i.test(body)) errors.push('a theme holds colors only: no url(), @import or scripts');
+  // Variables, element rules and fonts: no imports, pictures or scripts, which Sunbird leaves out.
+  if (/@import|expression\(/i.test(body)) errors.push('a theme is one file: no @import or scripts');
+  if (/url\(/i.test(body.replace(/@font-face\s*\{[^}]*\}/gi, ''))) errors.push('element rules take colors, not pictures: no url()');
   const order = [];
-  const scopes = parseScopes(body, errors, order);
+  const { scopes, rules, fonts } = parseScopes(body, errors, warnings, order);
+  const settings = paramVars(params, picked);
   // Sunbird 0.3.1 and older read every block and keep the last value: with the light colors last,
   // they would show them in dark mode too.
   if (order.lastIndexOf('light') > Math.min(...['root', 'dark'].map((s) => order.indexOf(s)).filter((i) => i >= 0))) {
@@ -771,8 +1240,9 @@ export function checkTheme(name, css) {
   }
 
   const values = { ...scopes.root, ...scopes.dark, ...scopes.light };
-  if (!Object.keys(values).length) errors.push('the theme sets no variable');
-  const helpers = referenced(scopes);
+  const anyRules = Object.values(rules).some((list) => list.length);
+  if (!Object.keys(values).length && !anyRules) errors.push('the theme sets no variable and styles no element');
+  const helpers = referenced(scopes, rules);
   for (const [key, names] of Object.entries(BASE)) {
     const name = names.find((n) => n in values);
     if (name && /var\(/i.test(values[name])) {
@@ -788,13 +1258,28 @@ export function checkTheme(name, css) {
   }
 
   // `@mode` pins one mode. Otherwise `.theme-light` makes it follow Discord's mode.
-  const adapts = !mode && Object.keys(scopes.light).length > 0;
+  const adapts = !mode && (Object.keys(scopes.light).length > 0 || rules.light.length > 0);
   if (mode && Object.keys(scopes[mode === 'dark' ? 'light' : 'dark']).length) {
     warnings.push(`@mode ${mode} pins the theme, so its .theme-${mode === 'dark' ? 'light' : 'dark'} block never applies`);
   }
   const primary = mode ?? 'dark';
-  const main = look(scopes, primary, errors, adapts ? 'dark mode: ' : '');
-  const light = adapts ? look(scopes, 'light', errors, 'light mode: ') : null;
+  const main = look(scopes, primary, errors, adapts ? 'dark mode: ' : '', rules, settings);
+  const light = adapts ? look(scopes, 'light', errors, 'light mode: ', rules, settings) : null;
+
+  // Element rules, checked in each mode the theme shows, with that mode's variables.
+  const shown = adapts ? ['dark', 'light'] : [primary];
+  let elements = 0;
+  for (const shownMode of shown) {
+    const vars = { ...settings, ...scopes.root, ...scopes[shownMode] };
+    // The rules for both modes say the same in each, so their problems are said once.
+    const both = checkRules(rules.root, vars, resolve, parseColor, errors, warnings);
+    const own = checkRules(rules[shownMode], vars, resolve, parseColor, errors, warnings, adapts ? `${shownMode} mode: ` : '');
+    elements = Math.max(elements, both + own);
+  }
+  for (const other of ['dark', 'light'].filter((m) => !shown.includes(m))) {
+    if (rules[other].length) warnings.push(`the theme never shows in ${other} mode, so its ${other} element rules never apply`);
+  }
+  if (elements) warnings.push(`the theme has ${elements} element rules: they need Sunbird 0.8.2 or newer on desktop, and phones show its colors only`);
   if (!mode && !adapts && main.light) {
     warnings.push('the chat is light: add "@mode light" to the header, so Sunbird shades it as a light theme');
   }
@@ -819,10 +1304,16 @@ export function checkTheme(name, css) {
     radiusScale: main.radiusScale,
     ...(light ? { lightColors: light.colors, lightTokens: light.tokens } : {}),
     shader,
+    // Its settings, read by the CSS as var(--param-<name>) and by the shader as sunbird.param.<name>.
+    params,
+    cssParams: params.filter((param) => cssReads.has(param.name)).map((param) => param.name),
+    // How many element rules it has, and the fonts it swaps in.
+    elements,
+    fonts,
     // The theme's own tags, then the ones the store adds.
     tags,
     autoTags: autoTags(shader),
     errors: [...new Set(errors)],
-    warnings,
+    warnings: [...new Set(warnings)],
   };
 }
