@@ -1,0 +1,317 @@
+/**
+ * @name Cyberpunk - Capri
+ * @description Capri from Cyberpunk: Edgerunners 2. The green plates glow, the eyes pulse and light runs through the circuits. A DM sets off berserk mode, a ping raises a shield of hexagons and your typing makes the picture glitch.
+ * @author Ultracord
+ * @tags anime
+ * @version 1.0.0
+ * @mode dark
+ * @image cyberpunk-capri.jpg
+ * @image masks cyberpunk-capri-masks.png
+ * @image paint cyberpunk-capri-paint.png
+ * @image glow cyberpunk-capri-glow.png
+ * @param plates number 1 0..2 Green plates
+ * @param eyes number 1 0..2 Eyes
+ * @param circuits number 1 0..2 Circuits
+ * @param circuit_speed number 1 0.1..3 Circuit speed
+ * @param neon number 1 0..2 Neon lights
+ * @param speckles number 1 0..2 Speckles
+ * @param berserk select dm|always|off Berserk mode
+ * @param berserk_power number 1 0.2..1.5 Berserk strength
+ * @param berserk_time number 8 2..30 Berserk after a DM (seconds)
+ * @param shield select ping|always|off Hexagon shield
+ * @param shield_power number 1 0.1..2 Shield strength
+ * @param shield_speed number 1 0.2..3 Shield speed
+ * @param glitch select typing|always|off Glitch
+ * @param glitch_rate number 2 0.2..5 Glitch frequency
+ * @param veil number 0.6 0..1 Dark veil
+ */
+
+:root {
+   --app-frame-background: rgb(0 0 0 / 0%);
+   --bg-tertiary: rgb(10 3 16 / 0%);
+   --bg-secondary: rgb(12 4 20 / 0%);
+   --bg-primary: rgb(14 5 24 / 0%);
+   --bg-elevated: rgb(22 9 34 / 95%);
+   --modal-background: rgb(17 6 27 / 97%);
+   --accent-color: #7dff4a;
+   --text-normal: #f4edfb;
+   --text-muted: #bcabcc;
+   --ui-border-color: rgb(125 255 74 / 16%);
+}
+
+@shader background {
+   // The pictures: the 1920x1072 scene; `masks`, the same size, with the green
+   // plates in R, the eyes in G, the circuits' tracks in B and the neon lights
+   // in A; `paint`, the same size, with the light speckles in R and the red
+   // armor in G; `glow`, the plates, the eyes and the neon lights blurred, for
+   // their halos.
+   const IMG: vec2f = vec2f(1920.0, 1072.0);
+   const ASPECT: f32 = 1920.0 / 1072.0;
+   // Each eye's center, then the radius of its iris and of its pupil.
+   const EYE1: vec4f = vec4f(406.0, 599.0, 27.0, 14.0);
+   const EYE2: vec4f = vec4f(555.0, 553.0, 16.0, 7.5);
+   // Where the shield opens.
+   const CORE: vec2f = vec2f(1150.0, 470.0);
+   const VEIL: vec3f = vec3f(0.03, 0.01, 0.05);
+   // How much of the light of what a DM or a ping sets off the veil lets by,
+   // so it is seen behind the messages.
+   const THROUGH: f32 = 0.45;
+   // Time starts over after this many seconds (2000 pi), where every sine here
+   // is back where it began, long before f32 runs out of precision.
+   const TURNS: f32 = 6283.1853;
+   // Noise repeats every LOOP cells, for the same reason.
+   const LOOP: f32 = 256.0;
+
+   fn wrap2(p: vec2f) -> vec2f {
+      return p - LOOP * floor(p / LOOP);
+   }
+
+   // smoothstep, also with the edges the other way round.
+   fn ss(a: f32, b: f32, x: f32) -> f32 {
+      let t = clamp((x - a) / (b - a), 0.0, 1.0);
+      return t * t * (3.0 - 2.0 * t);
+   }
+
+   fn hash(start: vec2f) -> f32 {
+      var p = fract(start * vec2f(123.34, 456.21));
+      p = p + dot(p, p + 45.32);
+      return fract(p.x * p.y);
+   }
+
+   fn noise(p: vec2f) -> f32 {
+      let i = floor(p);
+      let f = fract(p);
+      let u = f * f * (3.0 - 2.0 * f);
+      return mix(
+         mix(hash(wrap2(i)), hash(wrap2(i + vec2f(1.0, 0.0))), u.x),
+         mix(hash(wrap2(i + vec2f(0.0, 1.0))), hash(wrap2(i + vec2f(1.0, 1.0))), u.x),
+         u.y,
+      );
+   }
+
+   // How much of an effect shows. Its mode is 0 to follow `react`, what a
+   // Discord event leaves of it (0 to 1), 1 to keep it on and 2 to keep it off.
+   fn shown(mode: u32, react: f32) -> f32 {
+      return select(select(0.0, 1.0, mode == 1u), react, mode == 0u);
+   }
+
+   // How far from the edge of its hexagon a point is, 0 on the edge.
+   fn hex_edge(p: vec2f) -> f32 {
+      let s = vec2f(1.0, 1.7320508);
+      let a = p - (floor(p / s) + 0.5) * s;
+      let b = p - (floor((p - vec2f(0.5, 1.0)) / s) + 1.0) * s;
+      let q = abs(select(b, a, dot(a, a) < dot(b, b)));
+      return 0.5 - max(dot(q, s * 0.5), q.x);
+   }
+
+   // The pupil widens and narrows: the picture is read closer to the eye's
+   // center, or farther from it.
+   fn dilate(P: vec2f, eye: vec4f, k: f32) -> vec2f {
+      let d = P - eye.xy;
+      let r = length(d);
+      if (r >= eye.z) {
+         return P;
+      }
+      return eye.xy + d * (1.0 + k * (1.0 - r / eye.z));
+   }
+
+   // Light running along the tracks, in one direction `dir`.
+   fn pulses(P: vec2f, dir: vec2f, n: f32, t: f32) -> f32 {
+      let speed = sunbird.param.circuit_speed;
+      let drift = noise(P / 420.0 + n * 5.3) * 3.0;
+      let x = fract(dot(P, dir) / (260.0 + 90.0 * n) - t * speed * (0.22 + 0.05 * n) + drift);
+      let gate = ss(0.45, 0.65, noise(P / 260.0 + vec2f(n * 13.1, t * speed * 0.08)));
+      let d = (x - 0.5) / 0.035;
+      return exp(-d * d) * gate;
+   }
+
+   @fragment
+   fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+      let res = sunbird.resolution;
+      let t = sunbird.time - TURNS * floor(sunbird.time / TURNS);
+      // The scene covers the window without stretching.
+      let a = res.x / res.y;
+      let fit = select(vec2f(a / ASPECT, 1.0), vec2f(1.0, ASPECT / a), a > ASPECT);
+      var P = (0.5 + (pos.xy / res - 0.5) * fit) * IMG;
+
+      // The glitch, in short cuts. You typing sets one off, then more come
+      // now and then until you send, or until Discord's ten seconds pass
+      // without another notice from you.
+      let typing = sunbird.typed < 11.0 && sunbird.typed <= sunbird.sent;
+      let glitch = shown(sunbird.param.glitch, select(0.0, 1.0, typing));
+      var burst = 0.0;
+      var split = 0.0;
+      if (glitch > 0.0) {
+         // One cut in each stretch of time, at a random moment of it, short or
+         // twice as long.
+         let every = 4.8 / sunbird.param.glitch_rate;
+         let turn = floor(t / every);
+         let draw = vec2f(turn - LOOP * floor(turn / LOOP), floor(turn / LOOP) * 0.37);
+         let since = t - turn * every - hash(draw + vec2f(0.0, 1.7)) * (every - 0.4);
+         let lasts = 0.17 + 0.17 * step(0.6, hash(draw + vec2f(0.0, 8.1)));
+         burst = step(0.0, since) * step(since, lasts);
+         // The picture tears another way six times a second.
+         let cut = floor(t * 6.0);
+         let at = vec2f(cut - LOOP * floor(cut / LOOP), floor(cut / LOOP) * 0.37);
+         if (sunbird.param.glitch == 0u && sunbird.typed < 0.45) {
+            burst = 1.0;
+         }
+         if (burst > 0.0) {
+            let band = floor(P.y / (12.0 + 40.0 * hash(at + vec2f(0.0, 3.3))));
+            if (hash(vec2f(band, at.x + at.y)) > 0.72) {
+               P.x += (hash(vec2f(band, at.x + at.y + 9.0)) - 0.5) * 70.0;
+            }
+            split = 4.0 + 6.0 * hash(at + vec2f(0.0, 5.1));
+         }
+      }
+
+      let uv = P / IMG;
+      let m = sunbird_image_masks(uv);
+      let paint = sunbird_image_paint(uv);
+      let glow = sunbird_image_glow(uv);
+
+      // Berserk, from its brightest the moment a DM comes in.
+      let on_dm = sunbird.param.berserk == 0u;
+      let rage_end = sunbird.param.berserk_time;
+      let rage = shown(sunbird.param.berserk, ss(rage_end + 2.5, rage_end, sunbird.dm)) * sunbird.param.berserk_power;
+      let hit = select(0.0, exp(-sunbird.dm * 2.5), on_dm);
+      let beat_at = select(t * 7.0, min(sunbird.dm, 100.0) * 7.0 + 1.5708, on_dm);
+      let heat = min(rage, 1.0);
+
+      // The pupils breathe, never reading past the eye.
+      let eyes = sunbird.param.eyes;
+      var at = P;
+      if (eyes > 0.0 && m.g > 0.5) {
+         let k = 0.10 * sin(t * 0.6) * min(eyes, 1.0);
+         let q = dilate(dilate(P, EYE1, k), EYE2, k);
+         if (sunbird_image_masks(q / IMG).g > 0.5) {
+            at = q;
+         }
+      }
+
+      var col = sunbird_image(at / IMG).rgb;
+      var alarm = vec3f(0.0);
+      if (split > 0.0) {
+         col.r = sunbird_image((at + vec2f(split, 0.0)) / IMG).r;
+         col.b = sunbird_image((at - vec2f(split, 0.0)) / IMG).b;
+      }
+
+      // The plates: green and slow, or red hot and fast.
+      let plates = sunbird.param.plates;
+      if (plates > 0.0 || rage > 0.0) {
+         let pulse = 0.72 + 0.28 * sin(t * 1.6) + 0.05 * sin(t * 7.0);
+         let halo = glow.r * 2.2;
+         col *= 1.0 + m.r * (pulse - 0.75) * 1.1 * plates;
+         col += vec3f(0.35, 1.0, 0.25) * halo * pulse * 0.16 * plates * (1.0 - heat);
+         if (rage > 0.0) {
+            let beat = 0.5 + 0.5 * sin(beat_at);
+            let fast = 0.6 + 0.4 * beat * beat + 0.15 * noise(vec2f(t * 20.0, 1.0)) + hit * 0.8;
+            let lum = dot(col, vec3f(0.3, 0.59, 0.11));
+            let hot = mix(vec3f(1.0, 0.30, 0.08), vec3f(1.0, 0.92, 0.80), ss(0.55, 0.95, lum)) * (0.8 + 0.6 * fast);
+            col = mix(col, hot, m.r * heat);
+            // The plates' dark edges, which the mask leaves out, turn orange too.
+            let left = max(col.g - max(col.r, col.b), 0.0) * heat;
+            col += vec3f(1.3, -0.6, 0.0) * left;
+            alarm += vec3f(1.0, 0.35, 0.10) * halo * fast * 0.30 * rage;
+            // The red armor beats too.
+            col *= 1.0 + paint.g * (fast - 0.6) * 0.25 * rage;
+         }
+      }
+
+      // The eyes: an iris that pulses and a light that twinkles in the pupil.
+      if (eyes > 0.0 || rage > 0.0) {
+         let d1 = length(P - EYE1.xy);
+         let d2 = length(P - EYE2.xy);
+         let iris = m.g * (ss(EYE1.z + 2.0, EYE1.z - 3.0, d1) + ss(EYE2.z + 2.0, EYE2.z - 2.0, d2));
+         let pupil = m.g * (ss(EYE1.w + 1.0, EYE1.w - 1.0, d1) + ss(EYE2.w + 1.0, EYE2.w - 1.0, d2));
+         let pulse = 0.65 + 0.35 * sin(t * 1.3);
+         let twinkle = pow(0.5 + 0.5 * sin(t * 2.3), 6.0) + 0.6 * pow(0.5 + 0.5 * sin(t * 0.9 + 2.0), 12.0);
+         col += vec3f(0.15, 0.35, 1.0) * (iris - pupil) * pulse * 0.35 * eyes;
+         col += vec3f(0.9, 0.95, 1.0) * pupil * twinkle * 0.25 * eyes;
+         let halo = glow.g * 2.7;
+         col += vec3f(0.20, 0.45, 1.0) * halo * pulse * 0.10 * eyes * (1.0 - heat);
+         if (rage > 0.0) {
+            let beat = 0.5 + 0.5 * sin(beat_at + 1.0);
+            let fast = 0.6 + 0.4 * beat * beat + hit * 0.8;
+            col = mix(col, mix(vec3f(1.0, 0.2, 0.1), vec3f(1.0, 0.95, 0.9), min(pupil, 1.0)), min(iris, 1.0) * 0.85 * heat);
+            alarm += vec3f(1.0, 0.25, 0.08) * halo * fast * 0.35 * rage;
+         }
+         // A small cross of light on each pupil, wider when a DM hits.
+         let shine = twinkle * 0.55 * eyes + hit * heat * 1.2;
+         for (var i = 0; i < 2; i++) {
+            let c = select(EYE2.xy - 2.0, EYE1.xy - 4.0, i == 0);
+            let d = (P - c) / (select(0.6, 1.0, i == 0) * (1.0 + hit * heat * 1.5));
+            let star = exp(-abs(d.x) / 1.5) * exp(-d.y * d.y / 260.0) + exp(-abs(d.y) / 1.5) * exp(-d.x * d.x / 260.0);
+            col += mix(vec3f(0.85, 0.92, 1.0), vec3f(1.0, 0.75, 0.6), heat) * star * shine;
+         }
+      }
+
+      // The circuits: light running along the tracks, four ways.
+      let circuits = sunbird.param.circuits;
+      if (circuits > 0.0 && m.b > 0.001) {
+         let run = pulses(P, vec2f(1.0, 0.0), 0.0, t) + pulses(P, vec2f(0.0, 1.0), 1.0, t)
+            + pulses(P, vec2f(0.7071, 0.7071), 2.0, t) + pulses(P, vec2f(0.7071, -0.7071), 3.0, t);
+         let idle = 0.15 + 0.10 * noise(P / 80.0 + vec2f(t * sunbird.param.circuit_speed * 0.3, 0.0));
+         col += vec3f(0.70, 0.40, 1.0) * m.b * (run * 0.9 + idle * 0.25) * circuits;
+         col += vec3f(1.0, 0.9, 1.0) * m.b * run * run * run * 0.4 * circuits;
+      }
+
+      // The neon lights flicker, and go out for an instant now and then.
+      let neon = sunbird.param.neon;
+      if (neon > 0.0) {
+         var light = 0.92 + 0.06 * noise(vec2f(t * 9.0, 1.0)) + 0.04 * sin(t * 50.0);
+         light -= 0.35 * step(0.985, hash(wrap2(vec2f(floor(t * 12.0), 4.0))));
+         col *= 1.0 + m.a * (light - 1.0) * neon;
+         col += vec3f(0.85, 0.85, 1.0) * glow.b * 1.9 * light * 0.06 * neon;
+      }
+
+      // The speckles twinkle a little.
+      let speckles = sunbird.param.speckles;
+      if (speckles > 0.0 && paint.r > 0.001) {
+         let twinkle = ss(0.55, 0.95, noise(P / 5.0 + vec2f(t * 1.4, -t * 0.9)));
+         col += vec3f(1.0, 0.86, 0.95) * paint.r * twinkle * 0.30 * speckles;
+      }
+
+      // The shield: a ping sends three waves of orange hexagons out of its
+      // core, with octagons around it until the last one is gone.
+      let on_ping = sunbird.param.shield == 0u;
+      let field = shown(sunbird.param.shield, select(0.0, 1.0, sunbird.mention < 60.0)) * sunbird.param.shield_power;
+      if (field > 0.0) {
+         let k = select(t, sunbird.mention, on_ping) * sunbird.param.shield_speed;
+         let d = P - CORE;
+         let r = length(d);
+         var wave = 0.0;
+         for (var i = 0; i < 3; i++) {
+            let lag = f32(i) * 0.5;
+            let x = select(fract(k * 0.22 + lag), k * 0.22 - lag, on_ping);
+            if (x <= 0.0 || x >= 1.0 || (!on_ping && i == 2)) {
+               continue;
+            }
+            // A sharp front, and a trail that dies out behind it.
+            let front = x * 1600.0;
+            let w = ss(front - 110.0, front, r) * ss(front + 10.0, front, r);
+            wave += w * w * ss(1500.0, 500.0, front);
+         }
+         let line = ss(0.06, 0.0, hex_edge(P / 46.0));
+         let octagon = max(abs(d.x), abs(d.y)) * 0.75 + (abs(d.x) + abs(d.y)) * 0.25;
+         var rings = ss(0.40, 0.48, abs(fract(octagon / 60.0 - k * 0.4) - 0.5)) * exp(-r / 380.0);
+         if (on_ping) {
+            rings *= ss(0.0, 0.4, k) * ss(9.0, 5.5, k) * (1.0 + 2.5 * exp(-k * 0.8));
+         }
+         alarm += vec3f(1.0, 0.55, 0.12) * (line * wave * 0.8 + wave * 0.08 + rings * 0.12 * (0.5 + 0.5 * sin(k * 2.0))) * field;
+      }
+
+      col += alarm;
+
+      // The glitch's scan lines, and a few green ones.
+      if (burst > 0.0) {
+         col *= 0.82 + 0.18 * sin(pos.y * 2.0 / max(sunbird.scale, 1.0));
+         col += vec3f(0.4, 1.0, 0.3) * step(0.985, hash(wrap2(vec2f(floor(P.y / 3.0), floor(t * 30.0))))) * 0.25;
+      }
+
+      // A dark veil over the scene, so messages read well. 0 shows it as it is.
+      let veil = sunbird.param.veil;
+      col = mix(min(col, vec3f(1.5)), VEIL, veil) + alarm * THROUGH * veil;
+      return vec4f(col, 1.0);
+   }
+}
