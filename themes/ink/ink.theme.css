@@ -3,7 +3,7 @@
  * @description Ink curling through water, deep blue with violet plumes and threads of gold.
  * @author Ultracord
  * @tags abstract
- * @version 1.0.1
+ * @version 1.0.2
  * @mode dark
  * @param speed number 1 0.25..4 Speed
  * @param size number 1 0.4..2.5 Plume size
@@ -14,6 +14,8 @@
 
 :root {
    --app-frame-background: rgb(0 0 0 / 0%);
+   --app-frame-border: #00000000;
+   --rail-bottom-space: 28px;
    --bg-tertiary: rgb(4 6 18 / 10%);
    --bg-secondary: rgb(6 8 22 / 7%);
    --bg-primary: rgb(8 10 26 / 5%);
@@ -23,6 +25,40 @@
    --text-normal: #eef0ff;
    --text-muted: #a4a8c8;
    --ui-border-color: rgb(240 192 112 / 16%);
+}
+
+#rail-nav {
+   padding-bottom: var(--rail-bottom-space);
+   overflow: hidden;
+}
+
+/* Redraw the app-frame border: its top and rounded corner, then the divider, within the visible server rail. */
+#app-body::before {
+   content: "";
+   position: absolute;
+   top: 0;
+   left: 71px;
+   right: 0;
+   height: 24px;
+   border-color: rgb(255 255 255 / 6%);
+   border-top-width: 1dpx;
+   border-left-width: 1dpx;
+   border-radius: 12px 0 0 0;
+}
+
+#rail-nav::after {
+   content: "";
+   position: absolute;
+   top: 24px;
+   right: 0;
+   bottom: var(--rail-bottom-space);
+   width: 1dpx;
+   background: rgb(255 255 255 / 6%);
+}
+
+#sidebar-nav {
+   padding-bottom: 16px;
+   overflow: hidden;
 }
 
 @shader background {
